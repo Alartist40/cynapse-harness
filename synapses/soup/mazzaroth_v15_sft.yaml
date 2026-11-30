@@ -26,4 +26,4 @@ training:
       - in_proj
       - out_proj
 
-output: output/mazzaroth_v15_sft
+output: output/ecliptic-1.7b-sft

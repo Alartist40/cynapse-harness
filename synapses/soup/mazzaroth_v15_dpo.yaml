@@ -25,4 +25,4 @@ training:
       - in_proj
       - out_proj
 
-output: output/mazzaroth_v15_dpo
+output: output/ecliptic-1.7b-dpo
