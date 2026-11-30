@@ -1,4 +1,4 @@
-FROM ./Mazzaroth-LFM3-1.7B-v1.5-Q4_K_M.gguf
+FROM ./Ecliptic-1.7B-Q4_K_M.gguf
 
 PARAMETER temperature 0.2
 PARAMETER top_k 50
