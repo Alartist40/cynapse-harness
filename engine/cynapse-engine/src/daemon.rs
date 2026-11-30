@@ -13,19 +13,30 @@ use anyhow::{bail, Result};
 
 pub const DEFAULT_DAEMON_PORT: u16 = 38265;
 
-/// Reads `MemAvailable` from `/proc/meminfo` in MiB (falls back to 0 on non-Linux/error).
-fn available_ram_mb() -> u64 {
-    #[cfg(target_os = "linux")]
-    if let Ok(content) = std::fs::read_to_string("/proc/meminfo") {
-        for line in content.lines() {
-            if let Some(rest) = line.strip_prefix("MemAvailable:") {
-                if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
-                    return kb / 1024;
-                }
-            }
+static ACTIVE_DAEMON: std::sync::OnceLock<std::sync::Mutex<Option<LlamaServerDaemon>>> = std::sync::OnceLock::new();
+static ACTIVE_MODEL_PATH: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> = std::sync::OnceLock::new();
+static SPAWN_COOLDOWN: std::sync::OnceLock<std::sync::Mutex<(usize, Option<Instant>)>> = std::sync::OnceLock::new();
+
+fn search_dirs(subdirs: &[&str]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        for s in subdirs {
+            dirs.push(cwd.join(s));
         }
     }
-    0
+    if let Ok(home) = std::env::var("HOME") {
+        let base = PathBuf::from(home).join(".cynapse");
+        for s in subdirs {
+            dirs.push(base.join(s));
+        }
+    }
+    dirs.push(PathBuf::from("/usr/local/lib/ollama"));
+    dirs.push(PathBuf::from("/usr/local/lib/ollama/vulkan"));
+    dirs.push(PathBuf::from("/usr/local/lib"));
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(PathBuf::from("/usr/bin"));
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs
 }
 
 /// On heterogeneous ARM big.LITTLE CPUs (e.g. Cortex-A720 + A520), returns indices of
@@ -33,27 +44,22 @@ fn available_ram_mb() -> u64 {
 fn fast_cpu_cores() -> Option<Vec<usize>> {
     #[cfg(target_os = "linux")]
     {
-        let mut freqs = Vec::new();
-        for cpu in 0..128 {
-            let p = format!("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", cpu);
-            if let Ok(s) = std::fs::read_to_string(&p) {
-                if let Ok(f) = s.trim().parse::<u64>() {
-                    freqs.push((cpu, f));
-                }
-            }
-        }
-        if freqs.len() >= 4 {
-            let max_f = freqs.iter().map(|&(_, f)| f).max().unwrap_or(0);
-            let min_f = freqs.iter().map(|&(_, f)| f).min().unwrap_or(0);
-            if max_f > 0 && min_f * 100 < max_f * 85 {
-                let fast: Vec<usize> = freqs
-                    .into_iter()
-                    .filter(|&(_, f)| f * 100 >= max_f * 85)
-                    .map(|(c, _)| c)
-                    .collect();
-                if fast.len() >= 2 {
-                    return Some(fast);
-                }
+        let freqs: Vec<(usize, u64)> = (0..128)
+            .filter_map(|cpu| {
+                std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq"))
+                    .ok()?
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .map(|f| (cpu, f))
+            })
+            .collect();
+        let max_f = freqs.iter().map(|&(_, f)| f).max().unwrap_or(0);
+        let min_f = freqs.iter().map(|&(_, f)| f).min().unwrap_or(0);
+        if freqs.len() >= 4 && max_f > 0 && min_f * 100 < max_f * 85 {
+            let fast: Vec<usize> = freqs.into_iter().filter(|&(_, f)| f * 100 >= max_f * 85).map(|(c, _)| c).collect();
+            if fast.len() >= 2 {
+                return Some(fast);
             }
         }
     }
@@ -68,21 +74,9 @@ fn find_arm_cpu_backend() -> Option<PathBuf> {
         "libggml-cpu-armv8.6_2.so",
         "libggml-cpu-armv8.2_2.so",
     ];
-    let mut dirs = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd.join("bin"));
-        dirs.push(cwd.join("lib"));
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(PathBuf::from(home).join(".cynapse").join("lib"));
-    }
-    dirs.push(PathBuf::from("/usr/local/lib/ollama"));
-    for dir in dirs {
-        for name in &names {
-            let p = dir.join(name);
-            if p.is_file() {
-                return Some(p);
-            }
+    for dir in search_dirs(&["bin", "lib"]) {
+        if let Some(p) = names.iter().map(|n| dir.join(n)).find(|p| p.is_file()) {
+            return Some(p);
         }
     }
     None
@@ -113,68 +107,25 @@ pub struct LlamaServerDaemon {
 }
 
 impl LlamaServerDaemon {
-    /// Discovers `llama-server` executable in local workspace bin/, system PATH, or fallback locations
+    /// Discovers `llama-server` executable in local workspace bin/, system PATH, or fallback locations.
     pub fn find_binary() -> Option<PathBuf> {
-        // 1. Workspace local bin directory
-        if let Ok(cwd) = std::env::current_dir() {
-            let local_bin = cwd.join("bin").join("llama-server");
-            if local_bin.is_file() {
-                return Some(local_bin);
-            }
-        }
-        for local_rel in ["bin/llama-server", "./bin/llama-server", "../bin/llama-server"] {
-            let p = PathBuf::from(local_rel);
+        for dir in search_dirs(&["bin"]) {
+            let p = dir.join("llama-server");
             if p.is_file() {
                 return Some(p);
             }
         }
-
-        if let Ok(home) = std::env::var("HOME") {
-            let user_bin = PathBuf::from(home).join(".cynapse").join("bin").join("llama-server");
-            if user_bin.is_file() {
-                return Some(user_bin);
-            }
-        }
-
-        if let Ok(path_env) = std::env::var("PATH") {
-            for entry in std::env::split_paths(&path_env) {
-                let candidate = entry.join("llama-server");
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-
-        let fallback_paths = [
-            "/usr/local/lib/ollama/llama-server",
-            "/usr/local/bin/llama-server",
-            "/usr/bin/llama-server",
-            "/opt/homebrew/bin/llama-server",
-        ];
-        for path in fallback_paths {
-            let p = PathBuf::from(path);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-
-        None
+        std::env::var("PATH").ok().and_then(|path_env| {
+            std::env::split_paths(&path_env).map(|d| d.join("llama-server")).find(|p| p.is_file())
+        })
     }
 
     /// Discovers `libggml-vulkan.so` for GPU offloading via `GGML_BACKEND_PATH`.
     pub fn find_vulkan_backend() -> Option<PathBuf> {
-        let mut candidates = Vec::new();
-        if let Ok(cwd) = std::env::current_dir() {
-            candidates.push(cwd.join("lib").join("libggml-vulkan.so"));
-            candidates.push(cwd.join("bin").join("libggml-vulkan.so"));
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            candidates.push(PathBuf::from(&home).join(".cynapse").join("lib").join("libggml-vulkan.so"));
-            candidates.push(PathBuf::from(&home).join(".cynapse").join("bin").join("libggml-vulkan.so"));
-        }
-        candidates.push(PathBuf::from("/usr/local/lib/ollama/vulkan/libggml-vulkan.so"));
-        candidates.push(PathBuf::from("/usr/local/lib/libggml-vulkan.so"));
-        candidates.into_iter().find(|p| p.is_file())
+        search_dirs(&["lib", "bin"])
+            .into_iter()
+            .map(|d| d.join("libggml-vulkan.so"))
+            .find(|p| p.is_file())
     }
 
     /// Checks if a daemon is actively ready (HTTP /health returns 200 OK, not 503 Loading).
@@ -229,7 +180,7 @@ impl LlamaServerDaemon {
             (Stdio::null(), Stdio::null())
         };
 
-        let avail_mb = available_ram_mb();
+        let avail_mb = crate::available_ram_mb();
         let model_mb = std::fs::metadata(model_path).map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
         let vulkan_backend = Self::find_vulkan_backend();
         let arm_cpu_backend = find_arm_cpu_backend();
@@ -387,12 +338,40 @@ impl LlamaServerDaemon {
         bail!("`llama-server` did not become healthy within 30 seconds. Check logs at {}", log_path.display());
     }
 
+    /// Returns the disk size in bytes of the model currently loaded by `LlamaServerDaemon` (0 if none).
+    pub fn active_model_bytes() -> u64 {
+        let Some(lock) = ACTIVE_MODEL_PATH.get() else { return 0; };
+        let Ok(guard) = lock.lock() else { return 0; };
+        guard
+            .as_deref()
+            .and_then(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+            .unwrap_or(0)
+    }
+
+    /// Stops any active `LlamaServerDaemon` and reclaims its RAM immediately.
+    pub fn stop_active(port: u16) {
+        if let Some(mutex) = ACTIVE_DAEMON.get() {
+            if let Ok(mut guard) = mutex.lock() {
+                if let Some(mut old) = guard.take() {
+                    old.shutdown();
+                }
+            }
+        }
+        if let Some(model_lock) = ACTIVE_MODEL_PATH.get() {
+            if let Ok(mut ml) = model_lock.lock() {
+                *ml = None;
+            }
+        }
+        if Self::is_healthy(port) {
+            let _ = Command::new("pkill")
+                .args(["-f", &format!("llama-server.*--port {}", port)])
+                .status();
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
     /// Singleton daemon spawner: checks health, respects failure cooldown, and spawns if binary and model exist.
     pub fn get_or_spawn_daemon(model_path: &Path, port: u16) -> bool {
-        static ACTIVE_DAEMON: std::sync::OnceLock<std::sync::Mutex<Option<LlamaServerDaemon>>> = std::sync::OnceLock::new();
-        static ACTIVE_MODEL_PATH: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> = std::sync::OnceLock::new();
-        static SPAWN_COOLDOWN: std::sync::OnceLock<std::sync::Mutex<(usize, Option<Instant>)>> = std::sync::OnceLock::new();
-
         let model_lock = ACTIVE_MODEL_PATH.get_or_init(|| std::sync::Mutex::new(None));
         let same_model = model_lock
             .lock()
@@ -424,6 +403,9 @@ impl LlamaServerDaemon {
         if !same_model {
             if let Some(mut old) = guard.take() {
                 old.shutdown();
+            }
+            if let Ok(mut ml) = model_lock.lock() {
+                *ml = None;
             }
             if Self::is_healthy(port) {
                 let _ = Command::new("pkill")

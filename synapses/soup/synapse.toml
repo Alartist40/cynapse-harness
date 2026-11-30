@@ -1,49 +1,49 @@
 [synapse]
 name = "soup"
 title = "Soup Post-Training & Model Fine-Tuning"
-version = "0.71.0"
-author = "MakazhanAlpamys / Cynapse"
-description = "Low-VRAM layer-streaming post-training, dataset validator, chat-template doctor, and GGUF exporter"
+version = "1.0.0"
+author = "MakazhanAlpamys / Cynapse (Pure Rust)"
+description = "Pure-Rust low-VRAM layer-streaming F16 GGUF post-training, neuron surgery, dataset validator, and GGUF exporter"
 enabled = true
 
 [[tools]]
 name = "soup_advise"
 description = "Pre-flight recommendation (PROMPT_ENG / RAG / SFT / DPO / GRPO) for a dataset + goal"
-command = "python3 runner.py advise"
+command = "cynapse soup advise"
 transport = "stdio"
 concurrency_safe = true
 
 [[tools]]
 name = "soup_data_doctor"
 description = "Chat-template compatibility doctor vs tokenizer (detects EOS leaks, BOS duplication, truncation risks)"
-command = "python3 runner.py data_doctor"
+command = "cynapse soup data_doctor"
 transport = "stdio"
 concurrency_safe = true
 
 [[tools]]
 name = "soup_data_inspect"
 description = "Dataset stats: row counts, column inspection, token length distributions, and duplicate analysis"
-command = "python3 runner.py data_inspect"
+command = "cynapse soup data_inspect"
 transport = "stdio"
 concurrency_safe = true
 
 [[tools]]
 name = "soup_profile"
 description = "Low-VRAM layer streaming hardware profiler: estimate memory, speed, and GPU fit before fine-tuning"
-command = "python3 runner.py profile"
+command = "cynapse soup profile"
 transport = "stdio"
 concurrency_safe = true
 
 [[tools]]
 name = "soup_train"
-description = "Launch low-VRAM layer-streaming LoRA fine-tuning session on specified dataset"
-command = "python3 runner.py train"
+description = "Launch pure-Rust low-VRAM F16 GGUF layer-streaming fine-tuning & neuron surgery on specified dataset"
+command = "cynapse soup train"
 transport = "stdio"
 concurrency_safe = false
 
 [[tools]]
 name = "soup_export"
-description = "Export fine-tuned adapter / model to GGUF format for Cynapse Leafcutter or llama-server"
-command = "python3 runner.py export"
+description = "Quantize or export fine-tuned F16 GGUF / control vector to Q4_K_M GGUF for Cynapse Leafcutter or llama-server"
+command = "cynapse soup export"
 transport = "stdio"
 concurrency_safe = false

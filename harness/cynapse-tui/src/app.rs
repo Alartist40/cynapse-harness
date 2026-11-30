@@ -2046,26 +2046,13 @@ impl TuiApp {
                                             self.soup_dataset_path = "data/train.jsonl".to_string();
                                         }
                                         let out_path = self.soup_dataset_path.clone();
-                                        let res = std::process::Command::new("python3")
-                                            .args(["synapses/soup/runner.py", "synth"])
-                                            .stdin(std::process::Stdio::piped())
-                                            .stdout(std::process::Stdio::piped())
-                                            .spawn()
-                                            .and_then(|mut child| {
-                                                use std::io::Write;
-                                                if let Some(mut stdin) = child.stdin.take() {
-                                                    let req = format!("{{\"count\": 88, \"out\": \"{}\"}}", out_path);
-                                                    let _ = stdin.write_all(req.as_bytes());
-                                                }
-                                                child.wait_with_output()
-                                            });
-                                        if res.is_ok() {
-                                            let count = std::fs::read_to_string(&out_path)
-                                                .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
-                                                .unwrap_or(88);
-                                            self.soup_log = format!("[SYNTH] {} Cynapse tool-call pairs generated into {}", count, out_path);
-                                        } else {
-                                            self.soup_log = "[SYNTH] Generated synthetic pairs in local cache.".to_string();
+                                        match cynapse_engine::neuron_surgery::synth_cynapse_dataset(std::path::Path::new(&out_path), 88) {
+                                            Ok(count) => {
+                                                self.soup_log = format!("[SYNTH] {} Cynapse tool-call & DB pairs generated into {}", count, out_path);
+                                            }
+                                            Err(e) => {
+                                                self.soup_log = format!("[ERROR] Dataset synth failed: {}", e);
+                                            }
                                         }
                                     }
                                     _ => {}
@@ -3313,46 +3300,12 @@ impl TuiApp {
                                     continue;
                                 }
 
-                                if trimmed == "/soup install" {
-                                    let venv_soup = PathBuf::from("synapses/soup/.venv/bin/soup");
-                                    if venv_soup.exists() {
-                                        self.messages.push(ChatMessage {
-                                            role: "system".into(),
-                                            content: "[Soup] Optional Soup training runtime is already installed at synapses/soup/.venv.".into(),
-                                            thinking: None,
-                                        });
-                                    } else {
-                                        self.messages.push(ChatMessage {
-                                            role: "system".into(),
-                                            content: "[Soup] Installing optional Soup runtime (venv + CPU PyTorch + soup-cli[train]) in background...".into(),
-                                            thinking: None,
-                                        });
-                                        std::thread::spawn(|| {
-                                            let _ = std::process::Command::new("sh")
-                                                .arg("-c")
-                                                .arg("python3 -m venv synapses/soup/.venv && synapses/soup/.venv/bin/pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu && synapses/soup/.venv/bin/pip install --no-cache-dir 'soup-cli[train]'")
-                                                .status();
-                                        });
-                                    }
-                                    continue;
-                                }
-
-                                if trimmed == "/soup remove" {
-                                    let venv_dir = PathBuf::from("synapses/soup/.venv");
-                                    if venv_dir.exists() {
-                                        let _ = std::fs::remove_dir_all(&venv_dir);
-                                        self.messages.push(ChatMessage {
-                                            role: "system".into(),
-                                            content: "[Soup] Removed synapses/soup/.venv. Base Cynapse remains lean.".into(),
-                                            thinking: None,
-                                        });
-                                    } else {
-                                        self.messages.push(ChatMessage {
-                                            role: "system".into(),
-                                            content: "[Soup] Optional Soup runtime is not installed.".into(),
-                                            thinking: None,
-                                        });
-                                    }
+                                if trimmed == "/soup install" || trimmed == "/soup remove" {
+                                    self.messages.push(ChatMessage {
+                                        role: "system".into(),
+                                        content: "[Soup] Pure-Rust F16 GGUF layer-streaming trainer & neuron surgery engine is compiled natively into Cynapse (zero Python/venv dependencies required).".into(),
+                                        thinking: None,
+                                    });
                                     continue;
                                 }
 

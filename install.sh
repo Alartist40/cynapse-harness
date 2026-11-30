@@ -121,14 +121,14 @@ echo "⚙️ Building Standalone Pure Rust Cynapse Binary (cargo build --release
 
 mkdir -p "${CYNAPSE_DIR}/models" "${CYNAPSE_DIR}/data" "${BIN_DIR}" "${INSTALL_ROOT}/models" "${INSTALL_ROOT}/persona" "${INSTALL_ROOT}/synapses"
 
-# Seed built-in Synapse extension packs (excluding optional .venv so base install stays lightweight)
+# Seed built-in Synapse extension packs (100% Pure Rust, zero external runtimes)
 if [ -d "${CYNAPSE_DIR}/synapses" ]; then
-    echo "   [→] Seeding lightweight Synapse manifests (use /soup install in TUI for training runtime)..."
+    echo "   [→] Seeding built-in Pure-Rust Synapse manifests (Soup F16 trainer & Zero-Breach forensics)..."
     mkdir -p "${INSTALL_ROOT}/synapses"
     if command -v rsync >/dev/null 2>&1; then
-        rsync -a --exclude='.venv' --exclude='__pycache__' "${CYNAPSE_DIR}/synapses/" "${INSTALL_ROOT}/synapses/"
+        rsync -a "${CYNAPSE_DIR}/synapses/" "${INSTALL_ROOT}/synapses/"
     else
-        (cd "${CYNAPSE_DIR}/synapses" && tar --exclude='.venv' --exclude='__pycache__' -cf - .) | (cd "${INSTALL_ROOT}/synapses" && tar -xf -)
+        (cd "${CYNAPSE_DIR}/synapses" && tar -cf - .) | (cd "${INSTALL_ROOT}/synapses" && tar -xf -)
     fi
 fi
 

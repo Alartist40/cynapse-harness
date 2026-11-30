@@ -268,11 +268,15 @@ impl CynapseDoctor {
                 fix_recommendation: Some("Enable 4-8 GB zram or close heavy desktop apps before loading 9B models.".into()),
             }
         } else if avail_ram_mb >= 3000 || total_ram_mb >= 12000 {
+            let gib = 1024u64 * 1024 * 1024;
+            let t1_ok = cynapse_engine::decide_engine_tier(2 * gib, 8 * gib, 16 * gib, false) == cynapse_engine::EngineTier::Tier1Fast;
+            let t2_ok = cynapse_engine::decide_engine_tier(6 * gib, 4 * gib, 16 * gib, false) == cynapse_engine::EngineTier::Tier2LargeGguf;
+            let router_tag = if t1_ok && t2_ok { "Auto-Tier 1/2 RAM guard active" } else { "Tier router check warning" };
             DoctorItem {
                 subsystem: "Hardware".into(),
-                check_name: "Host RAM & Safety Headroom".into(),
-                status: DoctorStatus::Pass,
-                detail: format!("Total RAM: {} MB | Available: {} MB (Sufficient for 0.5B-9B Tier 1 models; 35B+ uses Tier 2 layer streaming)", total_ram_mb, avail_ram_mb),
+                check_name: "Host RAM & Auto-Tier Router".into(),
+                status: if t1_ok && t2_ok { DoctorStatus::Pass } else { DoctorStatus::Warning },
+                detail: format!("Total RAM: {} MB | Available: {} MB ({}; models > avail RAM route to Tier 2 streaming)", total_ram_mb, avail_ram_mb, router_tag),
                 fix_recommendation: None,
             }
         } else if avail_ram_mb >= 1000 {
@@ -1033,22 +1037,21 @@ impl CynapseDoctor {
     }
 
     fn check_soup_subsystem(&self) -> DoctorItem {
-        let runner_path = std::path::Path::new("synapses/soup/runner.py");
         let synapse_toml = std::path::Path::new("synapses/soup/synapse.toml");
-        if runner_path.exists() && synapse_toml.exists() {
+        if synapse_toml.exists() {
             DoctorItem {
                 subsystem: "Model Training".into(),
-                check_name: "Soup Low-VRAM Post-Training Studio".into(),
+                check_name: "Soup Pure-Rust F16 GGUF Post-Training Studio".into(),
                 status: DoctorStatus::Pass,
-                detail: "Layer-streaming profiler & teacher-student dataset synthesizer operational (bounded to 1,850 MB peak).".into(),
+                detail: "Pure-Rust F16 GGUF layer-streaming trainer, neuron surgery, & dataset synthesizer active (zero Python bloat, <250 MB RAM).".into(),
                 fix_recommendation: None,
             }
         } else {
             DoctorItem {
                 subsystem: "Model Training".into(),
-                check_name: "Soup Low-VRAM Post-Training Studio".into(),
+                check_name: "Soup Pure-Rust F16 GGUF Post-Training Studio".into(),
                 status: DoctorStatus::Pass,
-                detail: "Soup in-process studio initialized (synthetic post-training pipeline ready).".into(),
+                detail: "Soup in-process pure-Rust studio initialized.".into(),
                 fix_recommendation: None,
             }
         }

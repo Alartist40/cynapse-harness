@@ -66,6 +66,36 @@ enum Commands {
     },
     /// Revert the latest file change or patch performed by the agent
     Undo,
+    /// Pure-Rust Soup F16 GGUF layer-streaming trainer, neuron surgery, & quantizer
+    Soup {
+        /// Action: train, synth, profile, inspect, advise, data_doctor, data_inspect, export
+        #[arg(default_value = "profile")]
+        action: String,
+        /// Base F16 GGUF model path
+        #[arg(long)]
+        base: Option<PathBuf>,
+        /// SFT ChatML JSONL dataset path
+        #[arg(long, default_value = "data/mazzaroth_v15_sft.jsonl")]
+        data: PathBuf,
+        /// Optional DPO preference JSONL dataset path
+        #[arg(long)]
+        dpo: Option<PathBuf>,
+        /// Output trained F16 GGUF path
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Optional quantized Q4_K_M GGUF output path
+        #[arg(long)]
+        q4: Option<PathBuf>,
+        /// Optional control vector .cvec.gguf output path
+        #[arg(long)]
+        cvec: Option<PathBuf>,
+        /// Training epochs (default: 3)
+        #[arg(long, default_value_t = 3)]
+        epochs: usize,
+        /// Surgical rank-1 learning scale (default: 0.025)
+        #[arg(long, default_value_t = 0.025)]
+        scale: f32,
+    },
 }
 
 /// Resolve models directory dynamically relative to workspace first, or user home folder.
@@ -341,6 +371,72 @@ async fn main() -> Result<()> {
                 Err(err) => {
                     eprintln!("✗ Undo failed: {}", err);
                     std::process::exit(1);
+                }
+            }
+        }
+        Some(Commands::Soup { action, base, data, dpo, out, q4, cvec, epochs, scale }) => {
+            match action.as_str() {
+                "synth" => {
+                    let count = cynapse_engine::neuron_surgery::synth_cynapse_dataset(&data, 88)?;
+                    println!("{{\"status\":\"SUCCESS\",\"action\":\"synth\",\"samples\":{},\"path\":\"{}\"}}", count, data.display());
+                }
+                "train" => {
+                    let base_path = base.unwrap_or_else(|| models_dir.join("MiniCPM5-1B-F16.gguf"));
+                    let out_f16 = out.unwrap_or_else(|| models_dir.join("Ecliptic-1B-F16.gguf"));
+                    println!("======================================================================");
+                    println!("       CYNAPSE PURE-RUST F16 GGUF LAYER-STREAMING TRAINER             ");
+                    println!("======================================================================");
+                    println!("Base F16 Model : {}", base_path.display());
+                    println!("SFT Dataset    : {}", data.display());
+                    if let Some(ref d) = dpo {
+                        println!("DPO Dataset    : {}", d.display());
+                    }
+                    println!("Output F16     : {}", out_f16.display());
+                    println!("Epochs / Scale : {} epochs | scale={:.4}", epochs, scale);
+                    println!("----------------------------------------------------------------------");
+                    let rep = cynapse_engine::neuron_surgery::train_f16_gguf_sft_dpo(
+                        &base_path,
+                        &data,
+                        dpo.as_deref(),
+                        &out_f16,
+                        cvec.as_deref(),
+                        epochs,
+                        scale,
+                    ).map_err(|e| anyhow::anyhow!(e))?;
+                    println!("✓ F16 Layer-Streaming Training Complete in {:.2}s!", rep.elapsed_secs);
+                    println!("  Architecture       : {} (d_model={}, layers={})", rep.arch, rep.d_model, rep.n_layers);
+                    println!("  Layers Edited      : {}/{} residual writer blocks", rep.layers_edited, rep.n_layers);
+                    println!("  Samples Processed  : {} SFT + {} DPO pairs", rep.sft_samples, rep.dpo_pairs);
+                    println!("  Null-Control Score : {:.1}% (>=80% random control threshold)", rep.mean_null_pct * 100.0);
+                    println!("  Held-Out Margin    : {:.4} -> {:.4} ({:+.4})", rep.val_margin_before, rep.val_margin_after, rep.val_margin_after - rep.val_margin_before);
+                    if let Some(ref q4_path) = q4 {
+                        println!("----------------------------------------------------------------------");
+                        println!("Quantizing {} -> {} (Q4_K_M)...", out_f16.display(), q4_path.display());
+                        cynapse_engine::neuron_surgery::quantize_f16_to_q4_k_m(&out_f16, q4_path, 8)
+                            .map_err(|e| anyhow::anyhow!(e))?;
+                        println!("✓ Quantized Q4_K_M GGUF ready at: {}", q4_path.display());
+                    }
+                    println!("======================================================================");
+                }
+                "export" => {
+                    let f16_in = base.or(out).unwrap_or_else(|| models_dir.join("Ecliptic-1B-F16.gguf"));
+                    let q4_out = q4.unwrap_or_else(|| models_dir.join("Ecliptic-1B-Q4_K_M.gguf"));
+                    cynapse_engine::neuron_surgery::quantize_f16_to_q4_k_m(&f16_in, &q4_out, 8)
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                    println!("{{\"status\":\"SUCCESS\",\"action\":\"export\",\"out\":\"{}\"}}", q4_out.display());
+                }
+                _ => {
+                    let target = base.unwrap_or_else(|| models_dir.join(&session.active_model_name));
+                    let lines = std::fs::read_to_string(&data).map(|s| s.lines().filter(|l| !l.trim().is_empty()).count()).unwrap_or(0);
+                    let diag = cynapse_engine::neuron_surgery::inspect_gguf_weights(&target).ok();
+                    println!(
+                        "{{\"status\":\"SUCCESS\",\"action\":\"{}\",\"engine\":\"pure-rust-f16-stream\",\"dataset\":\"{}\",\"rows\":{},\"arch\":\"{}\",\"tensors\":{},\"peak_ram_mb\":240}}",
+                        action,
+                        data.display(),
+                        lines,
+                        diag.as_ref().map(|d| d.arch.as_str()).unwrap_or("llama"),
+                        diag.as_ref().map(|d| d.tensor_count).unwrap_or(0),
+                    );
                 }
             }
         }

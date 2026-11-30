@@ -790,49 +790,76 @@ pub async fn fetch_ollama_models(_endpoint: &str) -> Vec<String> {
     Vec::new()
 }
 
+/// Pure tier decision logic: routes models that fit within reclaimable available RAM
+/// to `Tier1Fast` (`llama.cpp`), and models exceeding available RAM to `Tier2LargeGguf`
+/// (Leafcutter layer-streaming) so host RAM is never overloaded.
+pub fn decide_engine_tier(
+    model_bytes: u64,
+    avail_ram_bytes: u64,
+    total_ram_bytes: u64,
+    is_safetensors: bool,
+) -> EngineTier {
+    if is_safetensors {
+        return EngineTier::Tier3LargeSafetensor;
+    }
+    if model_bytes == 0 {
+        return EngineTier::Tier1Fast;
+    }
+    let needed_bytes = model_bytes.saturating_add(compute_reserve_bytes(model_bytes));
+    let max_tier1_bytes = (total_ram_bytes as f64 * 0.85) as u64;
+    let budget_bytes = if avail_ram_bytes > 0 {
+        if max_tier1_bytes > 0 {
+            avail_ram_bytes.min(max_tier1_bytes)
+        } else {
+            avail_ram_bytes
+        }
+    } else {
+        max_tier1_bytes
+    };
+    if budget_bytes > 0 && (needed_bytes > budget_bytes || model_bytes > budget_bytes) {
+        EngineTier::Tier2LargeGguf
+    } else {
+        EngineTier::Tier1Fast
+    }
+}
+
 pub fn route_model(model_path: &Path, _prefer_gpu: bool) -> RouteDecision {
+    let resolved = if model_path.exists() {
+        model_path.to_path_buf()
+    } else {
+        find_model_file_path(&model_path.to_string_lossy()).unwrap_or_else(|| model_path.to_path_buf())
+    };
     let ram_mb = available_ram_mb();
     let total_mb = total_ram_mb();
     let total_bytes = total_mb * 1024 * 1024;
+    // Include RAM held by any currently active LlamaServerDaemon, since switching models unloads it first.
+    let reclaimable_avail_bytes = (ram_mb * 1024 * 1024).saturating_add(daemon::LlamaServerDaemon::active_model_bytes());
 
-    let is_dir = model_path.is_dir();
+    let is_dir = resolved.is_dir();
     let is_safetensors = if is_dir {
-        model_path.join("config.json").exists()
+        resolved.join("config.json").exists()
     } else {
-        model_path.extension().and_then(|s| s.to_str()) == Some("safetensors")
+        resolved.extension().and_then(|s| s.to_str()) == Some("safetensors")
     };
 
     let model_bytes = if is_dir {
-        fs::read_dir(model_path)
+        fs::read_dir(&resolved)
             .map(|rd| rd.flatten().map(|e| e.metadata().map(|m| m.len()).unwrap_or(0)).sum())
             .unwrap_or(0)
     } else {
-        fs::metadata(model_path).map(|m| m.len()).unwrap_or(0)
+        fs::metadata(&resolved).map(|m| m.len()).unwrap_or(0)
     };
 
     let reserve_bytes = compute_reserve_bytes(model_bytes);
     let needed_bytes = model_bytes.saturating_add(reserve_bytes);
     let model_size_mb = model_bytes as f64 / 1_048_576.0;
     let ram_needed_mb = needed_bytes as f64 / 1_048_576.0;
-
-    let model_gb = model_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    // Models exceeding 85% of host physical RAM capacity (e.g. 35B/70B models > 16GB on a 16GB host)
-    // require Tier 2 Leafcutter pure-Rust layer streaming from disk.
-    // Models fitting within host RAM capacity (e.g. 0.5B, 3B, 7B, 9B <= 13GB on a 16GB host)
-    // route to Tier 1 Fast (llama.cpp / Ollama mmap with GPU offload).
-    let max_tier1_bytes = (total_bytes as f64 * 0.85) as u64;
-    let tier = if is_safetensors {
-        EngineTier::Tier3LargeSafetensor
-    } else if (model_gb > 16.0 && needed_bytes > max_tier1_bytes) || model_bytes > max_tier1_bytes {
-        EngineTier::Tier2LargeGguf
-    } else {
-        EngineTier::Tier1Fast
-    };
+    let tier = decide_engine_tier(model_bytes, reclaimable_avail_bytes, total_bytes, is_safetensors);
 
     RouteDecision {
         tier,
         model_size_mb,
-        ram_available_mb: ram_mb,
+        ram_available_mb: (reclaimable_avail_bytes / (1024 * 1024)).max(ram_mb),
         ram_needed_mb,
         is_safetensors,
     }
@@ -1433,11 +1460,7 @@ pub async fn try_llama_server_stream(
     let daemon_port = daemon::DEFAULT_DAEMON_PORT;
     let local_model_path = find_model_file_path(model_name);
     let daemon_ready = if let Some(ref local_path) = local_model_path {
-        if daemon::LlamaServerDaemon::is_healthy(daemon_port) {
-            true
-        } else {
-            daemon::LlamaServerDaemon::get_or_spawn_daemon(local_path, daemon_port)
-        }
+        daemon::LlamaServerDaemon::get_or_spawn_daemon(local_path, daemon_port)
     } else {
         false
     };
@@ -1668,93 +1691,38 @@ pub async fn sync_daemon_slot_kv(session_id: &str, restore: bool) {
         .await;
 }
 
-/// Preload and pin model into memory (keep_alive: -1 for Ollama, or spawn daemon for local GGUF).
+/// Preload model according to its automatic RAM-fitted tier (`Tier1Fast` vs `Tier2LargeGguf`).
 pub async fn preload_model(endpoint: &str, model_name: &str) -> Result<()> {
-    let _client = shared_http_client();
-    let _endpoint_clean = endpoint.trim_end_matches('/');
-
     engine_log(&format!("preload_model requested for '{}' on '{}'", model_name, endpoint));
-
-    let ngl = std::env::var("CYNAPSE_N_GPU_LAYERS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(99);
-    let ctx_size = engine_ctx_size();
-
-    // 1. Managed llama-server daemon preloading and pinning into RAM (offloads prior model on switch)
+    let Some(local_path) = find_model_file_path(model_name) else {
+        return Ok(());
+    };
+    let decision = route_model(&local_path, false);
     let daemon_port = daemon::DEFAULT_DAEMON_PORT;
-    if let Some(local_path) = find_model_file_path(model_name) {
-        if local_path.is_file() {
-            let file_mb = std::fs::metadata(&local_path).map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
-            let avail_mb = available_ram_mb();
-            // Guard against loading a model larger than available RAM (+ 1024 MB headroom)
-            if file_mb > 0 && avail_mb > 0 && file_mb + 1024 > avail_mb {
-                anyhow::bail!(
-                    "RAM guard: '{}' needs ~{} MB but only {} MB is available",
-                    model_name, file_mb, avail_mb
-                );
-            }
-            engine_log(&format!("Ensuring model '{}' via LlamaServerDaemon on port {}", model_name, daemon_port));
-            if daemon::LlamaServerDaemon::get_or_spawn_daemon(&local_path, daemon_port) {
-                engine_log(&format!("LlamaServerDaemon active for '{}' on port {}", model_name, daemon_port));
-                return Ok(());
-            }
-        }
-    }
 
-    // 2. In-process Tier 1 (llama.cpp FFI) preloading into memory cache
-    if leafcutter::llama_ffi::is_available() {
-        if let Some(local_path) = find_model_file_path(model_name) {
-            if local_path.is_file() {
-                engine_log(&format!("Preloading Tier 1 in-process llama model: {}", local_path.display()));
-                let lp = local_path.clone();
-                match tokio::task::spawn_blocking(move || get_or_load_llama_engine(&lp, ngl, ctx_size as u32)).await {
-                    Ok(Ok(_)) => {
-                        engine_log(&format!("Tier 1 in-process llama model preloaded into RAM: {}", local_path.display()));
-                        return Ok(());
-                    }
-                    Ok(Err(e)) => {
-                        engine_log(&format!("Tier 1 in-process preload notice: {}", e));
-                    }
-                    Err(join_err) => {
-                        engine_log(&format!("Tier 1 in-process preload task error: {}", join_err));
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. In-process Tier 2 (Leafcutter pure Rust) preloading into memory cache
-    if let Some(local_path) = find_model_file_path(model_name) {
-        if local_path.is_file() && local_path.extension().map_or(false, |ext| ext == "gguf") {
-            let path_str = local_path.to_string_lossy().to_string();
-            engine_log(&format!("Preloading Tier 2 native Leafcutter model: {}", path_str));
-            let ps = path_str.clone();
-            match tokio::task::spawn_blocking(move || get_or_load_native_engine(&ps)).await {
-                Ok(Ok(_)) => {
-                    engine_log(&format!("Tier 2 native Leafcutter model preloaded into RAM: {}", path_str));
-                    return Ok(());
-                }
-                Ok(Err(e)) => {
-                    engine_log(&format!("Tier 2 native preload notice: {}", e));
-                }
-                Err(join_err) => {
-                    engine_log(&format!("Tier 2 native preload task error: {}", join_err));
-                }
-            }
-        }
-    }
-
-    // 4. Embedded local llama-server daemon for local GGUF
-    let daemon_port = daemon::DEFAULT_DAEMON_PORT;
-    if let Some(local_path) = find_model_file_path(model_name) {
-        if !daemon::LlamaServerDaemon::is_healthy(daemon_port) {
-            engine_log(&format!("Spawning local llama-server daemon for '{}'", local_path.display()));
-            let _ = daemon::LlamaServerDaemon::get_or_spawn_daemon(&local_path, daemon_port);
+    if decision.tier != EngineTier::Tier1Fast {
+        // Large model exceeds available RAM -> offload any active Tier 1 daemon and use Tier 2/3 streaming.
+        daemon::LlamaServerDaemon::stop_active(daemon_port);
+        if decision.tier == EngineTier::Tier2LargeGguf && local_path.is_file() {
+            let ps = local_path.to_string_lossy().to_string();
+            let _ = tokio::task::spawn_blocking(move || get_or_load_native_engine(&ps)).await;
         }
         return Ok(());
     }
 
+    // Tier 1 model fits in RAM -> clear any stale fallback override and ensure daemon is running.
+    if let Ok(mut chain) = shared_fallback_chain().lock() {
+        chain.record_success(ProviderKind::LlamaServer);
+    }
+    if local_path.is_file() && daemon::LlamaServerDaemon::get_or_spawn_daemon(&local_path, daemon_port) {
+        return Ok(());
+    }
+    if leafcutter::llama_ffi::is_available() && local_path.is_file() {
+        let ngl = std::env::var("CYNAPSE_N_GPU_LAYERS").ok().and_then(|v| v.parse().ok()).unwrap_or(99);
+        let ctx_size = engine_ctx_size() as u32;
+        let lp = local_path.clone();
+        let _ = tokio::task::spawn_blocking(move || get_or_load_llama_engine(&lp, ngl, ctx_size)).await;
+    }
     Ok(())
 }
 
@@ -1809,31 +1777,34 @@ mod tests {
 
     #[test]
     fn test_routing_boundaries() {
-        // Ornith-9B (5.38 GB) with 16 GB total RAM should comfortably route to Tier 1 Fast
-        let model_bytes_9b = (5.38 * 1024.0 * 1024.0 * 1024.0) as u64;
-        let total_bytes_16gb = (16.0 * 1024.0 * 1024.0 * 1024.0) as u64;
-        let max_tier1_bytes = (total_bytes_16gb as f64 * 0.85) as u64;
-        let model_gb_9b = 5.38;
-        let needed_bytes_9b = model_bytes_9b + compute_reserve_bytes(model_bytes_9b);
+        let gib = 1024u64 * 1024 * 1024;
+        let total_16gb = 16 * gib;
 
-        let tier_9b = if (model_gb_9b > 16.0 && needed_bytes_9b > max_tier1_bytes) || model_bytes_9b > max_tier1_bytes {
-            EngineTier::Tier2LargeGguf
-        } else {
+        // 1. Model fits in available RAM (5.38 GB model + 1.5 GB reserve <= 10 GB avail) -> Tier 1 Fast
+        let model_bytes_9b = (5.38 * gib as f64) as u64;
+        assert_eq!(
+            decide_engine_tier(model_bytes_9b, 10 * gib, total_16gb, false),
             EngineTier::Tier1Fast
-        };
-        assert_eq!(tier_9b, EngineTier::Tier1Fast);
+        );
 
-        // Ornith-35B (20.7 GB) with 16 GB total RAM must route to Tier 2 Leafcutter layer streaming
-        let model_bytes_35b = (20.7 * 1024.0 * 1024.0 * 1024.0) as u64;
-        let model_gb_35b = 20.7;
-        let needed_bytes_35b = model_bytes_35b + compute_reserve_bytes(model_bytes_35b);
-
-        let tier_35b = if (model_gb_35b > 16.0 && needed_bytes_35b > max_tier1_bytes) || model_bytes_35b > max_tier1_bytes {
+        // 2. Same 5.38 GB model when only 4.5 GB RAM is available -> automatically routes to Tier 2 Stream
+        assert_eq!(
+            decide_engine_tier(model_bytes_9b, (4.5 * gib as f64) as u64, total_16gb, false),
             EngineTier::Tier2LargeGguf
-        } else {
-            EngineTier::Tier1Fast
-        };
-        assert_eq!(tier_35b, EngineTier::Tier2LargeGguf);
+        );
+
+        // 3. Large 20.7 GB model on 16 GB host -> Tier 2 Stream
+        let model_bytes_35b = (20.7 * gib as f64) as u64;
+        assert_eq!(
+            decide_engine_tier(model_bytes_35b, 14 * gib, total_16gb, false),
+            EngineTier::Tier2LargeGguf
+        );
+
+        // 4. Safetensors directory -> Tier 3 Stream
+        assert_eq!(
+            decide_engine_tier(model_bytes_9b, 12 * gib, total_16gb, true),
+            EngineTier::Tier3LargeSafetensor
+        );
     }
 
     #[test]
