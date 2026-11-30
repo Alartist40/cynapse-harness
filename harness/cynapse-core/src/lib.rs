@@ -16,6 +16,7 @@ pub mod eval;
 pub mod forensics;
 pub mod gates;
 pub mod harvest;
+pub mod mazzaroth_eval;
 pub mod offline_agent;
 pub mod persona;
 pub mod power;
