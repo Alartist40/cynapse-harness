@@ -212,6 +212,13 @@ Mode: High Efficiency & Direct Execution
         if !memory.trim().is_empty() {
             parts.push(format!("=== ACTIVE WORKING MEMORY ===\n{}", memory.trim()));
         }
+        if let Some(root) = self.persona_dir.parent() {
+            let learned = fs::read_to_string(root.join("learned_rules.md")).unwrap_or_default();
+            if !learned.trim().is_empty() {
+                let capped: String = learned.trim().chars().take(900).collect();
+                parts.push(format!("=== LEARNED PREFERENCES (QUICK DREAM) ===\n{}", capped));
+            }
+        }
 
         if parts.is_empty() {
             "You are Cynapse — a fast, private, local-first AI companion. Be direct and concise.".to_string()

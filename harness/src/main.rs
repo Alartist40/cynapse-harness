@@ -96,6 +96,18 @@ enum Commands {
         #[arg(long, default_value_t = 0.025)]
         scale: f32,
     },
+    /// Songe-style offline self-learning: Quick Dream (persona rules), Deep Dream (gated F16 surgery), or Undo
+    Dream {
+        /// Run Deep Dream F16 GGUF surgery on accumulated Dendrite hindsight lessons
+        #[arg(long)]
+        deep: bool,
+        /// Roll back the last Deep Dream model weights and Quick Dream rules
+        #[arg(long)]
+        undo: bool,
+        /// Base F16 GGUF model for Deep Dream (default: MiniCPM5-2B-F16.gguf)
+        #[arg(long)]
+        base: Option<PathBuf>,
+    },
 }
 
 /// Resolve models directory dynamically relative to workspace first, or user home folder.
@@ -361,6 +373,82 @@ async fn main() -> Result<()> {
                 Err(e) => {
                     eprintln!("Benchmark failed: {}", e);
                     std::process::exit(1);
+                }
+            }
+        }
+        Some(Commands::Dream { deep, undo, base }) => {
+            let rules_path = dirs::home_dir()
+                .map(|h| h.join(".cynapse").join("learned_rules.md"))
+                .unwrap_or_else(|| PathBuf::from("data/learned_rules.md"));
+            let prev_q4 = models_dir.join(".dream_prev.gguf");
+            let active_q4 = models_dir.join("Ecliptic-2B-Q4_K_M.gguf");
+
+            if undo {
+                let mut reverted = Vec::new();
+                let bak = rules_path.with_extension("md.bak");
+                if bak.is_file() && std::fs::copy(&bak, &rules_path).is_ok() {
+                    reverted.push("learned_rules.md");
+                }
+                if prev_q4.is_file() && std::fs::copy(&prev_q4, &active_q4).is_ok() {
+                    reverted.push("Ecliptic-2B-Q4_K_M.gguf");
+                }
+                println!("✓ Dream undo complete (reverted: {:?}).", reverted);
+                return Ok(());
+            }
+
+            let db_path = if PathBuf::from("data/dendrite.db").exists() {
+                PathBuf::from("data/dendrite.db")
+            } else {
+                dirs::home_dir()
+                    .map(|h| h.join(".cynapse").join("dendrite.db"))
+                    .unwrap_or_else(|| PathBuf::from("data/dendrite.db"))
+            };
+            let graph = cynapse_memory::Dendrite::new();
+            if db_path.exists() {
+                if let Ok(store) = cynapse_memory::DendriteStore::open(&db_path) {
+                    let _ = store.load_all(&graph);
+                }
+            }
+            let n_rules = cynapse_memory::reflection::run_quick_dream(&graph, &rules_path)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("✓ Quick Dream distilled {} hindsight lesson(s) -> {}", n_rules, rules_path.display());
+
+            if deep {
+                let dpo_path = PathBuf::from("data/hindsight_dpo.jsonl");
+                let n_dpo = cynapse_memory::reflection::export_hindsight_dpo(&graph, &dpo_path)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                if n_dpo == 0 {
+                    println!("i Deep Dream skipped: 0 #hindsight pairs in Dendrite yet.");
+                    return Ok(());
+                }
+                let base_f16 = base.unwrap_or_else(|| models_dir.join("MiniCPM5-2B-F16.gguf"));
+                let cand_f16 = models_dir.join("Ecliptic-2B-Dream-F16.gguf");
+                let cand_q4 = models_dir.join("Ecliptic-2B-Dream-Q4_K_M.gguf");
+                let cand_cvec = models_dir.join("Ecliptic-2B.cvec.gguf");
+                let rep = cynapse_engine::neuron_surgery::train_f16_gguf_sft_dpo(
+                    &base_f16,
+                    &PathBuf::from("data/mazzaroth_v15_sft.jsonl"),
+                    Some(&dpo_path),
+                    &cand_f16,
+                    Some(&cand_cvec),
+                    2,
+                    0.020,
+                ).map_err(|e| anyhow::anyhow!(e))?;
+                if rep.mean_null_pct >= 0.80 && rep.val_margin_after > rep.val_margin_before {
+                    if active_q4.is_file() {
+                        let _ = std::fs::copy(&active_q4, &prev_q4);
+                    }
+                    cynapse_engine::neuron_surgery::quantize_f16_to_q4_k_m(&cand_f16, &cand_q4, 8)
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                    std::fs::rename(&cand_q4, &active_q4)?;
+                    let _ = std::fs::remove_file(&cand_f16);
+                    println!(
+                        "✓ Deep Dream promoted ({} hindsight pairs, null={:.0}%, margin {:.4}->{:.4}). Roll back anytime with `cynapse dream --undo`.",
+                        n_dpo, rep.mean_null_pct * 100.0, rep.val_margin_before, rep.val_margin_after
+                    );
+                } else {
+                    let _ = std::fs::remove_file(&cand_f16);
+                    println!("! Deep Dream withdrawn by safety gate (no measurable improvement).");
                 }
             }
         }
