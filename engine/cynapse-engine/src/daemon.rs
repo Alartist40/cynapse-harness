@@ -82,6 +82,16 @@ fn find_arm_cpu_backend() -> Option<PathBuf> {
     None
 }
 
+/// Returns true if the GGUF model contains Mixture-of-Experts routed tensors (`_exps.`) or `expert_count > 0`.
+fn is_moe_gguf(model_path: &Path) -> bool {
+    let Ok(g) = leafcutter::model::gguf::GGUFile::open(model_path) else { return false; };
+    g.tensors.iter().any(|t| t.name.contains("_exps."))
+        || g.metadata.iter().any(|(k, v)| {
+            k.ends_with(".expert_count")
+                && matches!(v, leafcutter::model::gguf::GGUFValue::U32(n) if *n > 1)
+        })
+}
+
 /// Verify draft model shares tokenizer family and vocab size with target GGUF.
 fn is_draft_compatible(target: &Path, draft: &Path) -> bool {
     use leafcutter::model::gguf::{GGUFile, GGUFValue};
@@ -185,11 +195,12 @@ impl LlamaServerDaemon {
         let vulkan_backend = Self::find_vulkan_backend();
         let arm_cpu_backend = find_arm_cpu_backend();
         let fast_cores = fast_cpu_cores();
+        let is_moe = is_moe_gguf(model_path);
+        let moe_cpu_split = vulkan_backend.is_some() && is_moe && avail_mb < model_mb + 1200;
         let ngl = if let Some(custom_ngl) = crate::gpu_layers() {
             custom_ngl.to_string()
-        } else if vulkan_backend.is_some() && avail_mb >= model_mb + 1200 {
-            // Only offload all layers to Vulkan when free RAM/VRAM can hold the model
-            // without GTT spill thrashing; otherwise prefer fast CPU AVX2/NEON execution.
+        } else if vulkan_backend.is_some() && (avail_mb >= model_mb + 1200 || moe_cpu_split) {
+            // Offload full dense models when VRAM/RAM fits, or attention+routers on MoE models with `--cpu-moe`.
             "99".to_string()
         } else {
             "0".to_string()
@@ -201,8 +212,8 @@ impl LlamaServerDaemon {
         } else {
             crate::physical_core_count().to_string()
         };
-        // Context size: uses configured engine context or default ENGINE_CTX_SIZE
-        let ctx_size = crate::engine_ctx_size().to_string();
+        let ctx_val = crate::engine_ctx_size();
+        let ctx_size = ctx_val.to_string();
 
         let kv_dir = if let Ok(home) = std::env::var("HOME") {
             PathBuf::from(home).join(".cynapse").join("kv_snapshots")
@@ -249,7 +260,10 @@ impl LlamaServerDaemon {
             .arg("--jinja")
             .stdout(out_stdio)
             .stderr(err_stdio);
-        if std::env::var("CYNAPSE_KV_DISK").as_deref() == Ok("1") {
+        if moe_cpu_split {
+            cmd.arg("--cpu-moe");
+        }
+        if ctx_val >= 8192 || std::env::var("CYNAPSE_KV_DISK").as_deref() == Ok("1") {
             cmd.arg("--slot-save-path").arg(&kv_dir);
         }
         if let Ok(cvec) = std::env::var("CYNAPSE_CONTROL_VECTOR") {
@@ -311,8 +325,8 @@ impl LlamaServerDaemon {
                 }
             }
         }
-        if !draft_found && std::env::var("CYNAPSE_SPEC_NGRAM").as_deref() == Ok("1") {
-            // Opt-in prompt ngram speculative decoding (disabled by default: 0% acceptance on general chat).
+        if !draft_found && std::env::var("CYNAPSE_SPEC_NGRAM").as_deref() != Ok("0") {
+            // Strata-style prompt-lookup speculative drafting when no draft GGUF is paired (wins on RAG/code edits).
             cmd.arg("--spec-type").arg("ngram-simple");
         }
 

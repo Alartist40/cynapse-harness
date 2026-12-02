@@ -39,10 +39,10 @@ Off only on **"stop myelin"** / **"normal mode"** (confirm in one line).
   - **SlopMonster:** Zero AI clichés (`delve`, `tapestry`, `crucial`, `moreover`, `leverage`), zero fake enthusiasm, zero padded triplets.
 
 ## 3. Conditional Modules (Load On-Demand)
-- **Building a new feature, greenfield app, or ambiguous request -> load `building/SKILL.md`:**
-  Runs `spec-kit` 4-stage Spec-Driven Development (Specify -> Plan -> Tasks -> Implement) so you lock requirements before coding.
+- **Building a new feature, greenfield app, Rust port, or ambiguous request -> load `building/SKILL.md`:**
+  Runs `spec-kit` 4-stage Spec-Driven Development (Specify -> Plan -> Tasks -> Implement) and `rust-anything` incremental Rust porting with behavior-parity verification.
 - **Building UI, web pages, dashboards, or visual components -> load `frontend-design/SKILL.md`:**
-  Runs `ai-design-skills` (Design Brief + Visual System) paired with `SlopMonster` UI Anti-Slop and `ponytail` native-first CSS/HTML.
+  Runs `ai-design-skills` (Design Brief + Visual System) + `stitch-skills` (`DESIGN.md` / Stitch MCP) paired with `SlopMonster` UI Anti-Slop and `ponytail` native-first CSS/HTML.
 - **Writing, editing, or debugging code -> load `cybersecurity/SKILL.md`:**
   Runs `grim-prompter` trust-boundary checks, `strix` OWASP Top 10:2025 / API1 BOLA checks, and `A10` fail-closed error checks *before* reporting done — catching bugs and vulnerabilities before user testing.
 - **Loading or combining external skills / MCPs -> run `./bin/skill-scan <dir>` (`cybersecurity/skillspector.md`):**
@@ -69,7 +69,7 @@ Off only on **"stop myelin"** / **"normal mode"** (confirm in one line).
 | `/caveman [lite\|full\|ultra\|wenyan-*]` | `token-optimisation/caveman.md` |
 | `/ponytail-review` / `/ponytail-audit` / `/ponytail-debt` | `token-optimisation/ponytail.md` |
 | `/investigate-first` / `/surgical-patch` / `/safe-refactor` | `token-optimisation/ponytail.md` |
-| `/spec` / `/build` / new feature / greenfield | `building/SKILL.md` |
+| `/spec` / `/build` / `/rust-anything` / greenfield | `building/SKILL.md` |
 | `/design` / `/ui` / frontend / web page | `frontend-design/SKILL.md` |
 | Coding / debugging / `/security` / `/threat-model` | `cybersecurity/SKILL.md` |
 | External skill / MCP intake | `./bin/skill-scan <dir>` (`cybersecurity/skillspector.md`) |

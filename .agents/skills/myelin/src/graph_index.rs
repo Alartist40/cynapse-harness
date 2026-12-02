@@ -7,7 +7,7 @@ use std::process;
 const SKIP_DIRS: &[&str] = &[
     ".git", "node_modules", "target", "dist", "build", "__pycache__", ".venv", "venv", ".next",
 ];
-const EXTS: &[&str] = &["rs", "py", "js", "ts", "jsx", "tsx", "go", "md", "sh"];
+const EXTS: &[&str] = &["rs", "py", "js", "ts", "jsx", "tsx", "go", "md", "sh", "css", "html", "svelte", "vue", "toml", "json"];
 const INDEX_FILE: &str = ".myelin-graph.tsv";
 
 fn should_skip(name: &str) -> bool {

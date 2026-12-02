@@ -30,6 +30,7 @@ Run the ladder **after** understanding the problem, never instead of it.
 - **Debt markers (`/ponytail-debt`):** Mark deliberate shortcuts with `# ponytail: <ceiling>, <upgrade path>`. Harvest via `grep -rnE '(#|//) ?ponytail:' .`; flag missing triggers as `no-trigger`.
 - **Whole-repo audit (`/ponytail-audit`):** Scan tree for bloat using the tags above.
 
-## Never Simplify Away
+## Never Simplify Away & Honesty Boundary
 Trust-boundary validation, data-loss error handling, security controls, accessibility, explicitly requested features, or hardware calibration knobs.
 Output code first, then <=3 short lines: `[code] -> skipped: [X], add when [Y].` Leave ONE runnable check for non-trivial logic.
+- **Honesty boundary (`ponytail-gain`):** Never invent per-repo "saved X lines/tokens" figures when no unbuilt baseline exists; only report counted ledgers (`/ponytail-debt`).
