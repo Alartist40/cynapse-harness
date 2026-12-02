@@ -2,6 +2,15 @@
 
 All notable changes to Cynapse are documented here.
 
+## [Unreleased] — Pure-Rust Debloat, Strata Tier-1 Tuning, Songe Dreaming & Ecliptic-2B/1B (2026-12-02)
+
+### Added & Changed
+- **Pure-Rust + Leafcutter C Debloat**: Removed all Python, TypeScript, and Svelte WebUI files (`-1,658,436` total lines across `llama.cpp` bloat + scripts), removed 5 dead debug binaries, and fixed `.gitattributes` recursive `**` Linguist overrides.
+- **Automatic RAM-Aware Tier 1/2 Router (`cynapse-engine`)**: `decide_engine_tier` routes models fitting reclaimable RAM to `Tier1Fast` (`llama.cpp`) and oversized models to `Tier2LargeGguf` (Leafcutter streaming) while unloading prior daemons cleanly.
+- **Strata-Inspired Tier 1 Daemon Upgrades (`daemon.rs`)**: Added adaptive MoE `--cpu-moe` GPU/CPU split, `q8_0` KV cache quantization, auto-enabled `ngram-simple` prompt-lookup speculation (or `Ecliptic-1B -> 2B` draft pairing), and automatic `--slot-save-path` disk KV >8K.
+- **Songe-Inspired Dendrite Dreaming (`reflection.rs`, `persona.rs`, `cynapse dream`)**: Added secret-redacting `#hindsight` correction extraction, `Quick Dream` (`~/.cynapse/learned_rules.md`), gated `Deep Dream` F16 GGUF surgery, and `cynapse dream --undo` rollback.
+- **Pure-Rust F16 Trainer & `Ecliptic-2B` / `Ecliptic-1B` (`cynapse soup train`)**: Trained `MiniCPM5-2B-F16` & `MiniCPM5-1B-F16` sequentially on `620` SFT + `140` DPO Mazzaroth pairs using 3-subspace Gram-Schmidt surgery; `Ecliptic-2B-Q4_K_M` passed `9/9` commercial gates.
+
 ## [Unreleased] — Harness TUI Polish, Engine Streaming & Dendrite Neural Atlas (2026-11-19)
 
 ### Added

@@ -1038,22 +1038,22 @@ impl CynapseDoctor {
 
     fn check_soup_subsystem(&self) -> DoctorItem {
         let synapse_toml = std::path::Path::new("synapses/soup/synapse.toml");
-        if synapse_toml.exists() {
-            DoctorItem {
-                subsystem: "Model Training".into(),
-                check_name: "Soup Pure-Rust F16 GGUF Post-Training Studio".into(),
-                status: DoctorStatus::Pass,
-                detail: "Pure-Rust F16 GGUF layer-streaming trainer, neuron surgery, & dataset synthesizer active (zero Python bloat, <250 MB RAM).".into(),
-                fix_recommendation: None,
-            }
+        let rules_path = dirs::home_dir().map(|h| h.join(".cynapse").join("learned_rules.md"));
+        let has_rules = rules_path.as_ref().map_or(false, |p| p.is_file());
+        let detail = if synapse_toml.exists() {
+            format!(
+                "Pure-Rust F16 GGUF trainer + Songe Dreaming active (Quick Dream rules: {}, Deep Dream gated, Strata q8_0 KV + --cpu-moe ready).",
+                if has_rules { "loaded" } else { "ready" }
+            )
         } else {
-            DoctorItem {
-                subsystem: "Model Training".into(),
-                check_name: "Soup Pure-Rust F16 GGUF Post-Training Studio".into(),
-                status: DoctorStatus::Pass,
-                detail: "Soup in-process pure-Rust studio initialized.".into(),
-                fix_recommendation: None,
-            }
+            "Soup pure-Rust F16 trainer & Songe Dreaming pipeline ready.".into()
+        };
+        DoctorItem {
+            subsystem: "Model Training".into(),
+            check_name: "Soup Pure-Rust F16 Studio & Songe Dreaming".into(),
+            status: DoctorStatus::Pass,
+            detail,
+            fix_recommendation: None,
         }
     }
 

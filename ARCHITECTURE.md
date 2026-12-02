@@ -36,16 +36,16 @@ cynapse-mini/
 │           ├── graph.rs             # In-memory knowledge graph (NodeType, Node, Dendrite)
 │           ├── context.rs           # Dendrite prompt assembly (assemble, find_relevant, score)
 │           ├── store.rs             # SQLite FTS5 persistence
-│           └── reflection.rs        # TurnLog persistence, ReflectionWorker
+│           └── reflection.rs        # TurnLog persistence, ReflectionWorker, Hindsight Extractor & Songe Dreaming
 ├── engine/
 │   ├── cynapse-engine/              # Inference routing & provider management
 │   │   └── src/
-│   │       ├── lib.rs               # Tier routing, query streaming, ProviderFallbackChain, shared HTTP client
-│   │       ├── daemon.rs            # llama-server daemon lifecycle
+│   │       ├── lib.rs               # RAM-aware Tier 1/2/3 auto-router, streaming, ProviderFallbackChain
+│   │       ├── daemon.rs            # llama-server lifecycle, --cpu-moe split, q8_0 KV, ngram/draft speculation
 │   │       └── slots.rs             # KV-cache slot management
-│   └── leafcutter_core/             # Pure Rust GGUF/Safetensors execution
+│   └── leafcutter_core/             # Pure Rust GGUF/Safetensors execution & F16 neuron surgery
 │       └── rust/
-│           └── llama.cpp/           # llama.cpp C++ backend
+│           └── llama.cpp/           # llama.cpp C/C++ ggml backend (vendored, docs/tests/UI pruned)
 ├── data/                            # Runtime data (databases, models)
 ├── models/                          # GGUF model storage
 ├── install.sh                       # Automated installer

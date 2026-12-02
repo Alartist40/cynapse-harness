@@ -484,5 +484,6 @@ mod tests {
     fn test_daemon_health_check_offline() {
         // High random unassigned port should report not healthy
         assert!(!LlamaServerDaemon::is_healthy(59991));
+        assert!(!is_moe_gguf(Path::new("/nonexistent/model.gguf")));
     }
 }

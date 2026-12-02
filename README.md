@@ -4,9 +4,9 @@ Local-first AI agent harness written in Rust. Runs offline on SBCs (Orange Pi 6 
 
 ## Core Subsystems
 
-- **Leafcutter (`engine/leafcutter_core/rust`):** 3-tier inference router (managed `llama-server` daemon on `:38265`, fallback providers, and pure-Rust GGUF/Safetensors streaming with MoE active-expert disk streaming and `lfm3` support).
-- **Dendrite (`memory/cynapse-memory`, `crates/dendrite-3d`):** SQLite + FTS5/BM25 local memory graph with automatic tag synthesis and a Brainstem -> Spine -> Synaptic Dendrites terminal visualizer.
-- **Harness (`harness/cynapse-core`, `harness/cynapse-tui`):** Terminal UI with built-in pure-Rust `rtk` command-output compaction, `bwrap` sandboxing, Spec-Driven Development (`/sdd`), sequential A/B model evaluation (`/eval`), Zero-Breach local forensics (`/security`), and optional Arch-style `/soup` training extension (`/soup install`, `/soup harvest`).
+- **Leafcutter & Tier 1 Engine (`engine/cynapse-engine`, `engine/leafcutter_core/rust`):** Automatic RAM-aware 3-tier router (`Tier1Fast` `llama-server` on `:38265` with Strata-style `--cpu-moe` GPU/CPU split, `q8_0` KV cache, speculative `Ecliptic-1B -> 2B` or `ngram-simple` prompt lookup, and auto-disk KV >8K; `Tier2LargeGguf` pure-Rust streaming when models exceed available RAM; `Tier3LargeSafetensor`).
+- **Dendrite & Songe Dreaming (`memory/cynapse-memory`, `crates/dendrite-3d`):** SQLite + FTS5/BM25 memory graph, hindsight correction extractor (`#hindsight` with secret redaction), `cynapse dream` (`Quick Dream` persona rules, gated `Deep Dream` F16 surgery, `--undo`), and Braille 3D Neural Atlas.
+- **Harness & Pure-Rust Soup (`harness/cynapse-core`, `harness/cynapse-tui`):** 100% Pure Rust + Leafcutter C codebase (zero Python/Node/TS), built-in `rtk` compaction, Zero-Breach forensics (`/security`), and pure-Rust F16 GGUF layer-streaming trainer (`cynapse soup train`, `<250 MB` RAM).
 
 ## Build & Setup
 
@@ -31,6 +31,8 @@ cargo build --release -p cynapse
 - `cynapse --cli` — Line-by-line CLI mode
 - `cynapse --resume <session_id>` — Resume a saved session
 - `cynapse run <model>` — Run a model directly
+- `cynapse soup train --base models/MiniCPM5-2B-F16.gguf --data data/mazzaroth_v15_sft.jsonl --dpo data/mazzaroth_v15_dpo.jsonl --out models/Ecliptic-2B-F16.gguf --q4 models/Ecliptic-2B-Q4_K_M.gguf` — Pure-Rust F16 training & Q4_K_M quantization
+- `cynapse dream [--deep | --undo]` — Songe-style Quick Dream persona rules or gated Deep Dream weight surgery
 
 ## Slash Commands
 
