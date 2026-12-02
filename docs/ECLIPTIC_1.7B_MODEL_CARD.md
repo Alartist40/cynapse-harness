@@ -32,11 +32,11 @@ Trained sequentially (one model at a time) on `AMD Ryzen 7 5800HS` (`15 GiB` RAM
 | **Context Window** | `131,072` tokens (`4,096` active slot default) | `131,072` tokens (`4,096` active slot default) |
 | **F16 Source Size** | `2,061.29 MiB` (`16.00 BPW`) | `4,800.66 MiB` (`16.00 BPW`) |
 | **Q4_K_M Quantized Size** | `651.29 MiB` (`5.0558 BPW`) | `1,484.08 MiB` (`4.9466 BPW`) |
-| **SFT + DPO Corpus** | `500` SFT + `100` DPO pairs | `500` SFT + `100` DPO pairs |
-| **Residual Writer Blocks Edited** | `16 / 24` layers (`ffn_down` + `attn_output`) | `28 / 42` layers (`ffn_down` + `attn_output`) |
+| **SFT + DPO Corpus** | `620` SFT + `140` DPO pairs (incl. `120` Youth Disambig / Multi-Turn / A2UI) | `620` SFT + `140` DPO pairs (incl. `120` Youth Disambig / Multi-Turn / A2UI) |
+| **Residual Writer Blocks Edited** | `16 / 24` layers (3-subspace Gram-Schmidt orthogonal) | `28 / 42` layers (3-subspace Gram-Schmidt orthogonal) |
 | **Random-Control Null Percentile** | **`100.0%`** (`16` equal-norm random controls, threshold `>= 80%`) | **`100.0%`** (`16` equal-norm random controls, threshold `>= 80%`) |
-| **Held-Out Validation Margin** | `0.1445 -> 0.1974` (**`+0.0530` / `+36.7%`**) | `0.0974 -> 0.1583` (**`+0.0609` / `+62.5%`**) |
-| **F16 Training Wall Time** | `5.09 s` (`3` epochs) / `6.39 s` (`2` epochs calibrated) | `74.62 s` (`3` epochs) |
+| **Held-Out Validation Margin** | `0.1109 -> 0.1235` (**`+0.0125`**, stratified 90/10) | `0.0848 -> 0.1262` (**`+0.0414` / `+48.8%`**, stratified 90/10) |
+| **F16 Training Wall Time** | `10.63 s` (`2` epochs, `scale=0.012`) | `81.34 s` (`3` epochs, `scale=0.025`) |
 | **Q4_K_M Quantization Time** | `11.96 s` (`8` threads) | `34.99 s` (`8` threads) |
 | **Control Vector Artifact** | `models/Ecliptic-1B.cvec.gguf` (`97 KiB`) | `models/Ecliptic-2B.cvec.gguf` (`226 KiB`) |
 
@@ -56,7 +56,9 @@ Executed sequentially via `/usr/local/lib/ollama/llama-server` (`-ngl 0 -t 8 -c 
 | **Gate 3C: A2UI Raw Flashcards JSON** | Emit raw `flashcards` JSON (`cards: [{front, back}]`) with zero markdown fences | **FAIL** (`38.89 tok/s`, emitted ` ```json ` fence) | **PASS** (`15.99 tok/s`, raw valid JSON, 0 fences) |
 | **Gate 4: Bilingual Japanese RAG (`JA`)** | Answer elevation boiling time (`最低3分間`) in Japanese & cite `[cite: FM 21-76 Water Purification]` | **PASS** (`34.45 tok/s`, extracted `3 分間` + `[cite: FM 21-76 Water Purification]`) | **PASS** (`13.41 tok/s`, `標高2000m以上では最低3分間沸騰させる必要があります。 [cite: FM 21-76 Water Purification]`) |
 | **Gate 6: Expanding-Database Stress Test (13 Heterogeneous Records)** | Isolate sea-level (`60s`) & `>2000m` (`3 min`) boiling rule from 13 mixed DB records (Scripture, PMTiles, Medical, Astrometry, Survival) | **FAIL** (`10.64 tok/s`, over-abstained on 13-chunk prompt) | **PASS** (`9.50 tok/s`, isolated exact 60s / 3m rule + `[cite: FM 21-76 Water Purification]`, 0 distractor leaks) |
-| **Overall Gate Score** | **7 Commercial Release Gates** | **`4 / 7` (`57.1%`) at `33–45 tok/s`** | **`7 / 7` (`100.0%`) at `13–17.5 tok/s`** |
+| **Gate 7: Youth Curriculum Disambiguation (Hard-Negative Uniform Trap)** | List Adventurer Progressive Classes (`Little Lamb`..`Helping Hand`) despite `Class A/B Uniform` distractor | **PASS** (`30.70 tok/s`, listed all 6 progressive classes) | **PASS** (`9.35 tok/s` standalone / **`10.54 tok/s`** with `1B` speculative draft, exact `[cite: GC Adventurer Director s Manual (EN)]`) |
+| **Gate 8: Multi-Turn Follow-Up Re-Grounding** | Answer Turn 2 uniform question from newly retrieved `[DOC]` without repeating Turn 1 | **PASS** (`24.48 tok/s`, `1.14s`, exact `[cite: ...]`) | **PASS** (`9.65 tok/s`, `2.69s`, exact `[cite: ...]`) |
+| **Overall Gate Score** | **9 Commercial Release Gates** | **`6 / 9` (`66.7%`) at `24–45 tok/s`** | **`9 / 9` (`100.0%`) at `9.4–17.5 tok/s`** |
 
 ---
 

@@ -238,9 +238,9 @@ impl LlamaServerDaemon {
             .arg("--flash-attn")
             .arg("auto")
             .arg("--cache-type-k")
-            .arg("f16")
+            .arg("q8_0")
             .arg("--cache-type-v")
-            .arg("f16")
+            .arg("q8_0")
             .arg("--parallel")
             .arg("1")
             .arg("--ctx-size")
@@ -294,9 +294,13 @@ impl LlamaServerDaemon {
                 for entry in entries.flatten() {
                     let p = entry.path();
                     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
-                    if (name.contains("needle") || name.contains("draft") || name.contains("qwen2.5-0.5b"))
+                    let draft_size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(u64::MAX);
+                    let target_size = std::fs::metadata(model_path).map(|m| m.len()).unwrap_or(0);
+                    if (name.contains("needle") || name.contains("draft") || name.contains("qwen2.5-0.5b") || name.contains("ecliptic-1b") || name.contains("minicpm5-1b"))
                         && name.ends_with(".gguf")
+                        && !name.ends_with(".cvec.gguf")
                         && p != model_path
+                        && draft_size * 2 <= target_size
                         && is_draft_compatible(model_path, &p)
                     {
                         cmd.arg("--spec-draft-model").arg(&p);
