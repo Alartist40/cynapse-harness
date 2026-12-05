@@ -87,6 +87,43 @@ fn build_backend_reachability_item(live: Option<String>) -> DoctorItem {
     }
 }
 
+/// Verify that Cynapse's own sovereign `llama-server` binary is present and never symlinked to Ollama.
+fn check_sovereign_llama_server_path() -> DoctorItem {
+    let mut candidates = vec![PathBuf::from("./bin/llama-server")];
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(PathBuf::from(home).join(".cynapse/bin/llama-server"));
+    }
+    for p in &candidates {
+        if let Ok(target) = std::fs::read_link(p) {
+            if target.to_string_lossy().to_lowercase().contains("ollama") {
+                return DoctorItem {
+                    subsystem: "Cynapse Engine".into(),
+                    check_name: "Sovereign Tier 1 llama-server Binary".into(),
+                    status: DoctorStatus::Failed,
+                    detail: format!("Forbidden Ollama symlink detected at {} -> {}", p.display(), target.display()),
+                    fix_recommendation: Some("Remove symlink and run ./install.sh to compile sovereign llama-server from engine/leafcutter_core/rust/llama.cpp".into()),
+                };
+            }
+        }
+        if p.is_file() {
+            return DoctorItem {
+                subsystem: "Cynapse Engine".into(),
+                check_name: "Sovereign Tier 1 llama-server Binary".into(),
+                status: DoctorStatus::Pass,
+                detail: format!("Self-contained sovereign llama-server verified at {} (0 Ollama reliance)", p.display()),
+                fix_recommendation: None,
+            };
+        }
+    }
+    DoctorItem {
+        subsystem: "Cynapse Engine".into(),
+        check_name: "Sovereign Tier 1 llama-server Binary".into(),
+        status: DoctorStatus::Failed,
+        detail: "Sovereign llama-server binary missing from ./bin/ and ~/.cynapse/bin/ (MiniCPM5/Ecliptic models require Tier 1)".into(),
+        fix_recommendation: Some("Run ./install.sh to compile llama-server from engine/leafcutter_core/rust/llama.cpp".into()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DoctorStatus {
     Pass,
@@ -181,6 +218,9 @@ impl CynapseDoctor {
 
         // Check 8b: Tier 1 Inference Backend Reachability (fail-loud)
         items.push(self.check_inference_backend_reachability());
+
+        // Check 8c: Sovereign Tier 1 llama-server Binary Integrity (Zero Ollama Reliance)
+        items.push(self.check_sovereign_llama_server());
 
         // Check 9: Markdown Persona System & System Prompt Directory Integrity
         items.push(self.check_persona_subsystem());
@@ -610,6 +650,10 @@ impl CynapseDoctor {
 
     fn check_inference_backend_reachability(&self) -> DoctorItem {
         build_backend_reachability_item(probe_local_backend())
+    }
+
+    fn check_sovereign_llama_server(&self) -> DoctorItem {
+        check_sovereign_llama_server_path()
     }
 
     fn check_persona_subsystem(&self) -> DoctorItem {

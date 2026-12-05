@@ -322,8 +322,6 @@ impl LlamaServerDaemon {
             ld_dirs.push(format!("{}/.cynapse/lib", home));
             ld_dirs.push(format!("{}/.cynapse/bin", home));
         }
-        ld_dirs.push("/usr/local/lib/ollama".to_string());
-        ld_dirs.push("/usr/local/lib/ollama/vulkan".to_string());
         if let Ok(existing_ld) = std::env::var("LD_LIBRARY_PATH") {
             if !existing_ld.is_empty() {
                 ld_dirs.push(existing_ld);

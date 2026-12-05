@@ -98,21 +98,32 @@ else
     . "${HOME}/.cargo/env"
 fi
 
-# 4b. Inference Engine Architecture Check
+# 4b. Build Sovereign Tier 1 llama-server from vendored engine/leafcutter_core/rust/llama.cpp (Zero Ollama Reliance)
 echo ""
-echo "🤖 Inference Engine Architecture Check:"
+echo "🤖 Inference Engine Build (Sovereign Tier 1 + Tier 2 Leafcutter):"
 echo "   [✓] Embedded Sovereign Leafcutter Engine: Pure safe Rust (AVX2/NEON SIMD + zero-clone layer streaming)."
-echo "       No external server or daemon required to run local models."
-
-HAVE_BACKEND=""
-if command -v llama-server >/dev/null 2>&1; then
-    HAVE_BACKEND="llama-server"
-    echo "   [✓] Optional Hardware Accelerator found: $(command -v llama-server) (Vulkan/Metal/CUDA support)"
-elif command -v ollama >/dev/null 2>&1; then
-    HAVE_BACKEND="ollama"
-    echo "   [✓] Optional Fallback Provider found: $(command -v ollama)"
+if [ -f "${CYNAPSE_DIR}/engine/leafcutter_core/rust/llama.cpp/CMakeLists.txt" ] && command -v cmake >/dev/null 2>&1; then
+    echo "   [→] Compiling self-contained sovereign llama-server from engine/leafcutter_core/rust/llama.cpp..."
+    LLAMA_BUILD_DIR="/tmp/cynapse-llama-build"
+    rm -rf "${LLAMA_BUILD_DIR}"
+    VULKAN_FLAG="-DGGML_VULKAN=OFF"
+    if [ -f /usr/include/vulkan/vulkan.h ] && command -v glslc >/dev/null 2>&1; then
+        VULKAN_FLAG="-DGGML_VULKAN=ON"
+    fi
+    cmake -S "${CYNAPSE_DIR}/engine/leafcutter_core/rust/llama.cpp" -B "${LLAMA_BUILD_DIR}" \
+        -DCMAKE_BUILD_TYPE=Release ${VULKAN_FLAG} \
+        -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON -DBUILD_SHARED_LIBS=ON >/dev/null
+    cmake --build "${LLAMA_BUILD_DIR}" --target llama-server -j"${CPU_CORES}" >/dev/null
+    mkdir -p "${CYNAPSE_DIR}/bin" "${CYNAPSE_DIR}/lib" "${INSTALL_ROOT}/bin" "${INSTALL_ROOT}/lib"
+    rm -f "${CYNAPSE_DIR}/bin/llama-server" "${CYNAPSE_DIR}/lib"/*.so*
+    cp -f "${LLAMA_BUILD_DIR}/bin/llama-server" "${CYNAPSE_DIR}/bin/llama-server"
+    cp -f "${LLAMA_BUILD_DIR}/bin/llama-server" "${INSTALL_ROOT}/bin/llama-server"
+    cp -af "${LLAMA_BUILD_DIR}/bin"/*.so* "${CYNAPSE_DIR}/lib/" 2>/dev/null || true
+    cp -af "${LLAMA_BUILD_DIR}/bin"/*.so* "${INSTALL_ROOT}/lib/" 2>/dev/null || true
+    rm -rf "${LLAMA_BUILD_DIR}"
+    echo "   [✓] Sovereign llama-server installed to ${CYNAPSE_DIR}/bin/llama-server and ${INSTALL_ROOT}/bin/llama-server"
 else
-    echo "   [i] Standalone in-process Leafcutter active (100% offline, zero external dependencies)."
+    echo "   [!] cmake not found; skipping Tier 1 llama-server build (Tier 2 Leafcutter still active)."
 fi
 
 # 5. Build Standalone Pure Rust Cynapse Release Binary
