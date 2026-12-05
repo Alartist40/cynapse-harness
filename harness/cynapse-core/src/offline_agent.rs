@@ -1269,6 +1269,21 @@ pub fn self_consistency_majority_vote(candidates: &[ToolCall]) -> Option<ToolCal
         .map(|(_, call)| call)
 }
 
+/// Error-Recovery-First Tool Card (`<= 35` tokens), injected ONLY on tool failure.
+/// Keeps tiny-model prompt budgets lean while giving exact corrective syntax on error.
+pub fn tool_recovery_card(tool_name: &str) -> &'static str {
+    match tool_name {
+        "patch_file" => "RECOVERY(patch_file): Call read_file first; copy exact target lines verbatim including whitespace. Use <<<OLD\\n...\\n===\\n...\\n>>>NEW.",
+        "read_file" => "RECOVERY(read_file): Verify path with grep or list_files; pass relative workspace path, never a directory.",
+        "write_file" => "RECOVERY(write_file): Pass path and full file content; for existing files prefer read_file then patch_file.",
+        "grep" => "RECOVERY(grep): Pass a short literal pattern and optional directory; avoid complex unescaped regex.",
+        "execute_command" => "RECOVERY(execute_command): Run one concise non-interactive shell command; check binary name and working directory.",
+        "spawn_subagent" => "RECOVERY(spawn_subagent): Pass a known bot slug (e.g. coder, auditor) and a bounded single-file task.",
+        "run_gates" => "RECOVERY(run_gates): Ensure GATES.md exists or run cargo test directly via execute_command.",
+        _ => "RECOVERY: Check argument names and types, read the target file first, then retry once with corrected parameters.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1640,6 +1655,16 @@ mod tests {
         // check_with_advisory returns Ok(Some(advisory))
         let res = guard.check_with_advisory(&call).unwrap();
         assert!(res.is_some());
+    }
+
+    #[test]
+    fn test_tool_recovery_cards_compact() {
+        for tool in ["patch_file", "read_file", "write_file", "grep", "execute_command", "spawn_subagent", "run_gates", "unknown"] {
+            let card = tool_recovery_card(tool);
+            let words = card.split_whitespace().count();
+            assert!(words <= 35, "Recovery card for {} exceeded 35 words: {}", tool, words);
+            assert!(card.starts_with("RECOVERY"));
+        }
     }
 }
 

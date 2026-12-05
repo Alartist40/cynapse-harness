@@ -8,6 +8,23 @@ pub struct ReadReceiptRegistry {
     next_id: u64,
 }
 
+impl ReadReceiptRegistry {
+    /// Returns true if `requested_path` has already been read in this session.
+    /// Used by the strict Read-Before-Edit guard so small models never patch unseen files.
+    pub fn has_read(&self, requested_path: &str) -> bool {
+        if self.receipts.contains_key(requested_path) {
+            return true;
+        }
+        if let Ok(canon) = std::fs::canonicalize(requested_path) {
+            let key = canon.to_string_lossy();
+            if self.receipts.contains_key(key.as_ref()) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Receipt {
     id: u64,
@@ -164,5 +181,17 @@ mod tests {
         assert!(res.is_err());
         assert_eq!(registry.next_id, 0);
         assert!(registry.receipts.is_empty());
+    }
+
+    #[test]
+    fn test_has_read_before_edit_guard() {
+        let p = std::env::temp_dir().join("cynapse_test_has_read.txt");
+        fs::write(&p, "hello").unwrap();
+        let path_str = p.to_string_lossy().to_string();
+        let mut registry = ReadReceiptRegistry::default();
+        assert!(!registry.has_read(&path_str));
+        let _ = receipt_checked_read(&mut registry, &path_str, &|_| true).unwrap();
+        assert!(registry.has_read(&path_str));
+        let _ = fs::remove_file(&p);
     }
 }

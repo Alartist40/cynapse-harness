@@ -82,14 +82,50 @@ fn find_arm_cpu_backend() -> Option<PathBuf> {
     None
 }
 
-/// Returns true if the GGUF model contains Mixture-of-Experts routed tensors (`_exps.`) or `expert_count > 0`.
-fn is_moe_gguf(model_path: &Path) -> bool {
-    let Ok(g) = leafcutter::model::gguf::GGUFile::open(model_path) else { return false; };
-    g.tensors.iter().any(|t| t.name.contains("_exps."))
-        || g.metadata.iter().any(|(k, v)| {
-            k.ends_with(".expert_count")
-                && matches!(v, leafcutter::model::gguf::GGUFValue::U32(n) if *n > 1)
-        })
+/// Auto-detected GGUF model architecture profile for optimal hardware dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelProfile {
+    /// Ternary / 1.58-bit (`PTQ1_0`, `I2_S`, `Bonsai`, `BitNet`): CPU-optimal, sealed disk prefix resume.
+    TernaryCpu,
+    /// Mixture-of-Experts (`_exps.` or `expert_count > 1`): GPU attention + `--cpu-moe` when VRAM/RAM tight.
+    MoE,
+    /// Small dense model (`<= 2.5 GiB`, e.g., `Ecliptic-1B/2B`): fast `q8_0` KV + speculative drafting.
+    TinyDense,
+    /// Standard dense model (`> 2.5 GiB`).
+    StandardDense,
+}
+
+/// Inspect GGUF header metadata and filename to select the optimal execution profile automatically.
+pub fn detect_model_profile(model_path: &Path) -> ModelProfile {
+    let lower = model_path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    let size_mb = std::fs::metadata(model_path).map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
+    if lower.contains("bonsai") || lower.contains("ternary") || lower.contains("ptq1") || lower.contains("bitnet") || lower.contains("i2_s") {
+        return ModelProfile::TernaryCpu;
+    }
+    if let Ok(g) = leafcutter::model::gguf::GGUFile::open(model_path) {
+        let is_moe = g.tensors.iter().any(|t| t.name.contains("_exps."))
+            || g.metadata.iter().any(|(k, v)| {
+                k.ends_with(".expert_count")
+                    && matches!(v, leafcutter::model::gguf::GGUFValue::U32(n) if *n > 1)
+            });
+        if is_moe {
+            return ModelProfile::MoE;
+        }
+        // Check for ternary/1-bit quantization file types (IQ1_S / IQ1_M / TQ1_0 / TQ2_0 / I2_S)
+        let is_ternary = g.tensors.iter().any(|t| matches!(t.typ, 19 | 29 | 34 | 35 | 36));
+        if is_ternary {
+            return ModelProfile::TernaryCpu;
+        }
+    }
+    if size_mb > 0 && size_mb <= 2560 {
+        ModelProfile::TinyDense
+    } else if lower.contains("-moe") || lower.contains("_moe") || lower.contains("-a3b") {
+        ModelProfile::MoE
+    } else if size_mb == 0 && (lower.contains("-1b") || lower.contains("-2b") || lower.contains("-3b") || lower.contains("0.5b")) {
+        ModelProfile::TinyDense
+    } else {
+        ModelProfile::StandardDense
+    }
 }
 
 /// Verify draft model shares tokenizer family and vocab size with target GGUF.
@@ -195,10 +231,13 @@ impl LlamaServerDaemon {
         let vulkan_backend = Self::find_vulkan_backend();
         let arm_cpu_backend = find_arm_cpu_backend();
         let fast_cores = fast_cpu_cores();
-        let is_moe = is_moe_gguf(model_path);
-        let moe_cpu_split = vulkan_backend.is_some() && is_moe && avail_mb < model_mb + 1200;
+        let profile = detect_model_profile(model_path);
+        let moe_cpu_split = vulkan_backend.is_some() && profile == ModelProfile::MoE && avail_mb < model_mb + 1200;
         let ngl = if let Some(custom_ngl) = crate::gpu_layers() {
             custom_ngl.to_string()
+        } else if profile == ModelProfile::TernaryCpu {
+            // Ternary / PTQ1_0 models (e.g. Bonsai-27B) run fastest on dedicated CPU kernels without GPU offload.
+            "0".to_string()
         } else if vulkan_backend.is_some() && (avail_mb >= model_mb + 1200 || moe_cpu_split) {
             // Offload full dense models when VRAM/RAM fits, or attention+routers on MoE models with `--cpu-moe`.
             "99".to_string()
@@ -263,7 +302,7 @@ impl LlamaServerDaemon {
         if moe_cpu_split {
             cmd.arg("--cpu-moe");
         }
-        if ctx_val >= 8192 || std::env::var("CYNAPSE_KV_DISK").as_deref() == Ok("1") {
+        if profile == ModelProfile::TernaryCpu || ctx_val >= 8192 || std::env::var("CYNAPSE_KV_DISK").as_deref() == Ok("1") {
             cmd.arg("--slot-save-path").arg(&kv_dir);
         }
         if let Ok(cvec) = std::env::var("CYNAPSE_CONTROL_VECTOR") {
@@ -484,6 +523,14 @@ mod tests {
     fn test_daemon_health_check_offline() {
         // High random unassigned port should report not healthy
         assert!(!LlamaServerDaemon::is_healthy(59991));
-        assert!(!is_moe_gguf(Path::new("/nonexistent/model.gguf")));
+        assert_eq!(detect_model_profile(Path::new("/nonexistent/model.gguf")), ModelProfile::StandardDense);
+    }
+
+    #[test]
+    fn test_detect_model_profile_families() {
+        assert_eq!(detect_model_profile(Path::new("/models/Ternary-Bonsai-2-27B.gguf")), ModelProfile::TernaryCpu);
+        assert_eq!(detect_model_profile(Path::new("/models/Qwen3-30B-A3B-MoE.gguf")), ModelProfile::MoE);
+        assert_eq!(detect_model_profile(Path::new("/models/Ecliptic-2B-Q4_K_M.gguf")), ModelProfile::TinyDense);
+        assert_eq!(detect_model_profile(Path::new("/models/Qwen2.5-14B-Q4_K_M.gguf")), ModelProfile::StandardDense);
     }
 }

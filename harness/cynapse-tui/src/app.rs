@@ -65,6 +65,7 @@ pub enum ActiveModal {
     SoupProfiler,
     PersonaManager,
     Bots,
+    SubagentGrid,
     ToolApproval,
     Updater,
 }
@@ -192,6 +193,9 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/pull", description: "Download GGUF model from HuggingFace (hardware curated)" },
     SlashCommand { name: "/persona", description: "Manage agent personality markdown files (IDENTITY, SOUL, USER)" },
     SlashCommand { name: "/bots", description: "List and inspect configured subagent bot profiles" },
+    SlashCommand { name: "/agents", description: "Open multi-pane Herdr Subagent Grid (Ctrl+A)" },
+    SlashCommand { name: "/plan", description: "Draft & save bounded plan to .cynapse/approved-plan.md" },
+    SlashCommand { name: "/implement", description: "Reset context & execute .cynapse/approved-plan.md cleanly" },
     SlashCommand { name: "/thinking", description: "Toggle collapsible model thinking/reasoning blocks" },
     SlashCommand { name: "/effort", description: "Set thinking token budget: /effort <none|low|med|high|auto>" },
     SlashCommand { name: "/sdd", description: "Scaffold SPEC.md + GATES.md (Spec-Driven Development)" },
@@ -398,6 +402,8 @@ pub struct TuiApp {
     pub read_receipts: cynapse_core::receipts::ReadReceiptRegistry,
     pub bot_registry: cynapse_core::bots::BotRegistry,
     pub selected_bot_idx: usize,
+    pub subagent_grid_idx: usize,
+    pub subagent_grid_zoomed: bool,
     pub subagent_mgr: cynapse_core::subagent::SubagentManager,
     pub subagent_tx: mpsc::UnboundedSender<cynapse_core::subagent::SubagentAnnouncement>,
     pub subagent_rx: mpsc::UnboundedReceiver<cynapse_core::subagent::SubagentAnnouncement>,
@@ -545,6 +551,8 @@ impl TuiApp {
                 .or_else(|_| cynapse_core::bots::BotRegistry::new("./bots"))
                 .unwrap_or_else(|_| cynapse_core::bots::BotRegistry::empty()),
             selected_bot_idx: 0,
+            subagent_grid_idx: 0,
+            subagent_grid_zoomed: false,
             subagent_mgr: cynapse_core::subagent::SubagentManager::default(),
             subagent_tx,
             subagent_rx,
@@ -1138,6 +1146,20 @@ impl TuiApp {
             }
         }
 
+        // Strict Read-Before-Edit guard (little-coder discipline for small models)
+        if name == "patch_file"
+            && std::path::Path::new(&arg1).exists()
+            && !self.read_receipts.has_read(&arg1)
+        {
+            let msg = format!(
+                "Error: Read-before-edit guard blocked patch_file on '{}'. Call read_file(\"{}\") first.\n{}",
+                arg1,
+                arg1,
+                cynapse_core::offline_agent::tool_recovery_card("patch_file")
+            );
+            return (msg, false);
+        }
+
         match cynapse_core::execute_tool(name, &arg1, arg2.as_deref()) {
             Ok(output) => {
                 let formatted = if name == "grep" {
@@ -1149,7 +1171,8 @@ impl TuiApp {
                 (compressed.summary, true)
             }
             Err(e) => {
-                let err_str = format!("Tool execution error: {}", e);
+                let card = cynapse_core::offline_agent::tool_recovery_card(name);
+                let err_str = format!("Tool execution error: {}\n{}", e, card);
                 let compressed = cynapse_core::compressor::compress_tool_result(&err_str, true, None);
                 (compressed.summary, false)
             }
@@ -1476,6 +1499,16 @@ impl TuiApp {
 
                         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
                             self.show_tool_details = !self.show_tool_details;
+                            continue;
+                        }
+                        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('a') {
+                            if self.modal == ActiveModal::SubagentGrid {
+                                self.modal = ActiveModal::None;
+                                self.subagent_grid_zoomed = false;
+                            } else if self.modal == ActiveModal::None {
+                                self.subagent_grid_zoomed = false;
+                                self.modal = ActiveModal::SubagentGrid;
+                            }
                             continue;
                         }
                         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
@@ -1828,6 +1861,47 @@ impl TuiApp {
                                         continue;
                                     }
                                 }
+                            }
+
+                            if self.modal == ActiveModal::SubagentGrid {
+                                let tasks = self.subagent_mgr.list_tasks();
+                                let n = tasks.len();
+                                match key.code {
+                                    KeyCode::Esc | KeyCode::Char('q') => {
+                                        if self.subagent_grid_zoomed {
+                                            self.subagent_grid_zoomed = false;
+                                        } else {
+                                            self.modal = ActiveModal::None;
+                                        }
+                                    }
+                                    KeyCode::Tab | KeyCode::Right | KeyCode::Down if n > 0 => {
+                                        self.subagent_grid_idx = (self.subagent_grid_idx + 1) % n;
+                                    }
+                                    KeyCode::BackTab | KeyCode::Left | KeyCode::Up if n > 0 => {
+                                        self.subagent_grid_idx = if self.subagent_grid_idx == 0 { n - 1 } else { self.subagent_grid_idx - 1 };
+                                    }
+                                    KeyCode::Enter if n > 0 => {
+                                        self.subagent_grid_zoomed = !self.subagent_grid_zoomed;
+                                    }
+                                    KeyCode::Char('y') | KeyCode::Char('Y') if n > 0 => {
+                                        let focused = &tasks[self.subagent_grid_idx.min(n - 1)];
+                                        if self.pending_approval.as_ref().map(|p| p.task_id) == Some(focused.id) {
+                                            self.handle_approval_decision(true);
+                                        }
+                                    }
+                                    KeyCode::Char('n') | KeyCode::Char('N') if n > 0 => {
+                                        let focused = &tasks[self.subagent_grid_idx.min(n - 1)];
+                                        if self.pending_approval.as_ref().map(|p| p.task_id) == Some(focused.id) {
+                                            self.handle_approval_decision(false);
+                                        }
+                                    }
+                                    KeyCode::Char('k') | KeyCode::Char('K') if n > 0 => {
+                                        let focused = &tasks[self.subagent_grid_idx.min(n - 1)];
+                                        let _ = self.subagent_mgr.cancel_task(focused.id);
+                                    }
+                                    _ => {}
+                                }
+                                continue;
                             }
 
                             match key.code {
@@ -3453,7 +3527,65 @@ impl TuiApp {
                                     continue;
                                 }
 
-                                if trimmed == "/bots" || trimmed == "/bots list" || trimmed == "/agents" {
+                                if trimmed == "/plan" || trimmed.starts_with("/plan ") {
+                                    let goal = trimmed.trim_start_matches("/plan").trim();
+                                    let plan_dir = PathBuf::from(".cynapse");
+                                    let plan_path = plan_dir.join("approved-plan.md");
+                                    let _ = std::fs::create_dir_all(&plan_dir);
+                                    let seed = if goal.is_empty() {
+                                        "# Approved Plan\n\n1. Inspect target files with read_file.\n2. Apply minimal patch.\n3. Verify with cargo test.\n".to_string()
+                                    } else {
+                                        format!("# Approved Plan\n\nGoal: {}\n\n1. Read target files before editing.\n2. Implement bounded changes.\n3. Run verification tests.\n", goal)
+                                    };
+                                    let _ = std::fs::write(&plan_path, &seed);
+                                    self.input = format!(
+                                        "Refine {} into 3-5 concrete file-level steps for: {}. Do NOT edit code yet.",
+                                        plan_path.display(),
+                                        if goal.is_empty() { "the current task" } else { goal }
+                                    );
+                                    self.input_cursor = self.input.len();
+                                    self.messages.push(ChatMessage {
+                                        role: "system".into(),
+                                        content: format!("[PLAN] Saved {}. Press Enter to draft plan, then run `/implement` for a clean 4K execution window.", plan_path.display()),
+                                        thinking: None,
+                                    });
+                                    continue;
+                                }
+
+                                if trimmed == "/implement" {
+                                    let plan_path = PathBuf::from(".cynapse").join("approved-plan.md");
+                                    match std::fs::read_to_string(&plan_path) {
+                                        Ok(plan_text) => {
+                                            self.messages.clear();
+                                            self.read_receipts = Default::default();
+                                            self.scroll_offset = 0;
+                                            let capped: String = plan_text.chars().take(3200).collect();
+                                            self.messages.push(ChatMessage {
+                                                role: "system".into(),
+                                                content: format!("[IMPLEMENT · Clean Context Reset]\nLoaded {}:\n\n{}", plan_path.display(), capped),
+                                                thinking: None,
+                                            });
+                                            self.input = "Execute the approved plan above step-by-step. Always call read_file before patch_file, then verify with tests.".into();
+                                            self.input_cursor = self.input.len();
+                                        }
+                                        Err(_) => {
+                                            self.messages.push(ChatMessage {
+                                                role: "system".into(),
+                                                content: "⚠️ No `.cynapse/approved-plan.md` found. Run `/plan <goal>` first.".into(),
+                                                thinking: None,
+                                            });
+                                        }
+                                    }
+                                    continue;
+                                }
+
+                                if trimmed == "/agents" {
+                                    self.subagent_grid_zoomed = false;
+                                    self.modal = ActiveModal::SubagentGrid;
+                                    continue;
+                                }
+
+                                if trimmed == "/bots" || trimmed == "/bots list" {
                                     let _ = self.bot_registry.load_all();
                                     self.selected_bot_idx = 0;
                                     self.modal = ActiveModal::Bots;
@@ -4800,7 +4932,16 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
                     Span::styled(self.active_tier.label(), secondary_accent),
                     Span::styled(format!(" {:.0}t/s", self.last_tok_per_sec), t.dim_text()),
                 ]),
-                Line::from(vec![Span::styled(" KV  : ", label_style), Span::styled(kv_bar, primary_accent)]),
+                Line::from(vec![
+                    Span::styled(" KV  : ", label_style),
+                    Span::styled(kv_bar, primary_accent),
+                    Span::styled(
+                        cynapse_engine::last_cache_hit_pct()
+                            .map(|p| format!(" CH{}%", p))
+                            .unwrap_or_default(),
+                        secondary_accent,
+                    ),
+                ]),
                 Line::from(""),
                 Line::from(vec![
                     Span::styled("◖ DENDRITE MEMORY ◗", primary_accent),
@@ -6807,6 +6948,24 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
                         .border_style(Style::default().fg(Color::Cyan)),
                 );
                 f.render_widget(preview_p, chunks[1]);
+            }
+            ActiveModal::SubagentGrid => {
+                let tasks = self.subagent_mgr.list_tasks();
+                let blocked_id = self.pending_approval.as_ref().map(|p| p.task_id);
+                let pending_summary = self
+                    .pending_approval
+                    .as_ref()
+                    .map(|p| format!("{}({})", p.tool_name, p.arg1));
+                crate::subagent_panes::render_subagent_grid(
+                    f,
+                    f.area(),
+                    &tasks,
+                    self.subagent_grid_idx,
+                    self.subagent_grid_zoomed,
+                    blocked_id,
+                    pending_summary.as_deref(),
+                    t,
+                );
             }
             ActiveModal::Bots => {
                 let area = centered_rect(82, 75, f.area());

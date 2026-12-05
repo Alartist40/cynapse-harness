@@ -1081,9 +1081,19 @@ struct StreamChoice {
     text: Option<String>,
 }
 
+static LAST_CACHE_HIT_PCT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+
+/// Returns the most recent KV prompt-cache hit percentage (0..=100) reported by `llama-server`.
+pub fn last_cache_hit_pct() -> Option<u8> {
+    let v = LAST_CACHE_HIT_PCT.load(std::sync::atomic::Ordering::Relaxed);
+    if v <= 100 { Some(v) } else { None }
+}
+
 #[derive(Deserialize, Default)]
 struct StreamTimings {
     predicted_per_second: Option<f64>,
+    cache_n: Option<usize>,
+    prompt_n: Option<usize>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1389,9 +1399,18 @@ async fn parse_http_stream(
             }
 
             if let Ok(parsed) = serde_json::from_str::<StreamChunk>(&line) {
-                if let Some(tps) = parsed.timings.as_ref().and_then(|t| t.predicted_per_second) {
-                    if tps > 0.0 {
-                        server_tps = Some(tps);
+                if let Some(timings) = parsed.timings.as_ref() {
+                    if let Some(tps) = timings.predicted_per_second {
+                        if tps > 0.0 {
+                            server_tps = Some(tps);
+                        }
+                    }
+                    if let (Some(cache_n), Some(prompt_n)) = (timings.cache_n, timings.prompt_n) {
+                        let total = cache_n.saturating_add(prompt_n);
+                        if total > 0 {
+                            let pct = ((cache_n.saturating_mul(100)) / total).min(100) as u8;
+                            LAST_CACHE_HIT_PCT.store(pct, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                 }
                 if let Some((extracted_type, token)) = parsed.extract_token_and_type() {

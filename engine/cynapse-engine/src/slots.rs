@@ -86,6 +86,42 @@ impl SlotManager {
     }
 }
 
+const SNAPSHOT_MAGIC: &[u8; 8] = b"CYNSNAP1";
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Append a 16-byte integrity trailer (`CYNSNAP1` + FNV-1a checksum) to a saved KV prefix snapshot.
+pub fn seal_snapshot_file(path: &std::path::Path) -> std::io::Result<()> {
+    let data = std::fs::read(path)?;
+    let sum = fnv1a_64(&data);
+    let mut f = std::fs::OpenOptions::new().append(true).open(path)?;
+    use std::io::Write;
+    f.write_all(SNAPSHOT_MAGIC)?;
+    f.write_all(&sum.to_le_bytes())?;
+    Ok(())
+}
+
+/// Verify a sealed KV prefix snapshot; returns false if truncated or corrupted.
+pub fn verify_sealed_snapshot(path: &std::path::Path) -> bool {
+    let Ok(data) = std::fs::read(path) else { return false; };
+    if data.len() < 16 {
+        return false;
+    }
+    let split = data.len() - 16;
+    if &data[split..split + 8] != SNAPSHOT_MAGIC {
+        return false;
+    }
+    let stored = u64::from_le_bytes(data[split + 8..].try_into().unwrap_or([0; 8]));
+    fnv1a_64(&data[..split]) == stored
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +156,19 @@ mod tests {
         mgr.release_subagent_slot(slot0);
         let slot_reacquired = mgr.acquire_subagent_slot(2).expect("reacquired");
         assert_eq!(slot_reacquired.id(), 2);
+    }
+
+    #[test]
+    fn test_seal_and_verify_snapshot_roundtrip_and_tamper() {
+        let p = std::env::temp_dir().join("cynapse_test_kv_snap.bin");
+        std::fs::write(&p, b"kv-prefix-payload-0123456789").unwrap();
+        assert!(!verify_sealed_snapshot(&p));
+        seal_snapshot_file(&p).unwrap();
+        assert!(verify_sealed_snapshot(&p));
+        let mut raw = std::fs::read(&p).unwrap();
+        raw[0] ^= 0xFF;
+        std::fs::write(&p, &raw).unwrap();
+        assert!(!verify_sealed_snapshot(&p));
+        let _ = std::fs::remove_file(&p);
     }
 }
