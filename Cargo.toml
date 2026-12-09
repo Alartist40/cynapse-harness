@@ -9,7 +9,7 @@ license = "MIT"
 [workspace]
 members = [
     ".",
-    "crates/dendrite-3d",
+    "memory/dendrite-3d",
     "harness/cynapse-core",
     "harness/cynapse-tui",
     "engine/cynapse-engine",

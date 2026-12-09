@@ -4,9 +4,9 @@ Local-first AI agent harness written in Rust. Runs offline on SBCs (Orange Pi 6 
 
 ## Core Subsystems
 
-- **Leafcutter & Tier 1 Engine (`engine/cynapse-engine`, `engine/leafcutter_core/rust`):** Automatic RAM-aware 3-tier router (`Tier1Fast` `llama-server` on `:38265` with Strata-style `--cpu-moe` GPU/CPU split, `q8_0` KV cache, speculative `Ecliptic-1B -> 2B` or `ngram-simple` prompt lookup, and auto-disk KV >8K; `Tier2LargeGguf` pure-Rust streaming when models exceed available RAM; `Tier3LargeSafetensor`).
-- **Dendrite & Songe Dreaming (`memory/cynapse-memory`, `crates/dendrite-3d`):** SQLite + FTS5/BM25 memory graph, hindsight correction extractor (`#hindsight` with secret redaction), `cynapse dream` (`Quick Dream` persona rules, gated `Deep Dream` F16 surgery, `--undo`), and Braille 3D Neural Atlas.
-- **Harness & Pure-Rust Soup (`harness/cynapse-core`, `harness/cynapse-tui`):** 100% Pure Rust + Leafcutter C codebase (zero Python/Node/TS), built-in `rtk` compaction, Zero-Breach forensics (`/security`), and pure-Rust F16 GGUF layer-streaming trainer (`cynapse soup train`, `<250 MB` RAM).
+- **Leafcutter 4-Tier Engine (`engine/cynapse-engine`, `engine/leafcutter_core/rust`):** Unified RAM & hardware-aware 4-tier engine — `Leafcutter T1 Fast` (CPU / sovereign `llama-server` on `:38265` with `q8_0` KV cache, `--cpu-moe`, `ngram-simple` speculative drafting, auto-disk KV >8K), `Leafcutter T2 Stream` (pure-Rust layer streaming for massive GGUFs), `Leafcutter T3 Stream` (Safetensors streaming), and `Leafcutter T4 GPU` (Vulkan/CUDA/Metal offload + optional external NVIDIA Blackwell `.basalt` routing).
+- **Dendrite Memory (`memory/cynapse-memory`, `memory/dendrite-3d`):** SQLite + FTS5/BM25 memory graph, hindsight correction extractor (`#hindsight` with secret redaction), `cynapse dream` (`Quick Dream` persona rules, gated `Deep Dream` F16 surgery, `--undo`), and Braille 3D Neural Atlas.
+- **Harness & Pure-Rust Soup (`harness/cynapse-core`, `harness/cynapse-tui`):** 100% Pure Rust + Leafcutter C codebase (zero Python/Node/TS), Herdr-style multi-pane Subagent Grid (`Ctrl+A` / `/agents`), strict Read-Before-Edit + `/plan` -> `/implement` tiny-model coding harness, Zero-Breach forensics (`/security`), and Attention-Only Caveman + Mazzaroth F16 GGUF trainer (`cynapse soup train`, `<250 MB` RAM).
 
 ## Build & Setup
 
@@ -14,11 +14,8 @@ Local-first AI agent harness written in Rust. Runs offline on SBCs (Orange Pi 6 
 git clone https://github.com/Alartist40/cynapse-harness.git
 cd cynapse-harness
 
-# Build release binary (ARM64/SBC-safe: .cargo/config.toml sets jobs = 2)
-cargo build --release -p cynapse
-
-# Optional: build native llama-server, llama-cli, llama-quantize, llama-imatrix
-./scripts/build_llama_server.sh
+# Build both sovereign Leafcutter llama-server and Cynapse release binary
+./install.sh
 
 # Run diagnostics and launch
 ./target/release/cynapse doctor --fix

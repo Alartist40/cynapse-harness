@@ -1137,8 +1137,8 @@ mod tests {
         let doctor = CynapseDoctor::new(models_dir, db_path, false);
         let report = doctor.run_diagnostics();
 
-        // 25 subsystem checks total (14 original + 11 modern capability checks)
-        assert_eq!(report.items.len(), 25);
+        // 26 subsystem checks total (14 original + 12 modern capability checks incl. sovereign llama-server)
+        assert_eq!(report.items.len(), 26);
         let bot_check = report.items.iter().find(|i| i.subsystem == "Agency & Bots");
         assert!(bot_check.is_some());
         assert_eq!(bot_check.unwrap().status, DoctorStatus::Pass);

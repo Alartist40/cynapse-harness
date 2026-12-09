@@ -245,26 +245,64 @@ pub fn is_context_overflow(err_msg: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GpuAccelerator {
+    None,
+    Vulkan,
+    Metal,
+    Cuda,
+    NvidiaBlackwell,
+}
+
+/// Hardware-detect the strongest available GPU backend for Leafcutter Tier 4 GPU dispatch.
+pub fn detect_gpu_accelerator() -> GpuAccelerator {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        return GpuAccelerator::Metal;
+    }
+    if let Ok(out) = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
+        .output()
+    {
+        if out.status.success() {
+            let cap = String::from_utf8_lossy(&out.stdout);
+            let first = cap.lines().next().unwrap_or("").trim();
+            if first.starts_with("12.") {
+                return GpuAccelerator::NvidiaBlackwell;
+            } else if !first.is_empty() {
+                return GpuAccelerator::Cuda;
+            }
+        }
+    }
+    if daemon::LlamaServerDaemon::find_vulkan_backend().is_some() {
+        return GpuAccelerator::Vulkan;
+    }
+    GpuAccelerator::None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EngineTier {
     Tier1Fast,
     Tier2LargeGguf,
     Tier3LargeSafetensor,
+    Tier4Gpu,
 }
 
 impl EngineTier {
     pub fn label(self) -> &'static str {
         match self {
-            EngineTier::Tier1Fast => "Tier 1 Fast (llama.cpp)",
-            EngineTier::Tier2LargeGguf => "Tier 2 Stream (Leafcutter)",
-            EngineTier::Tier3LargeSafetensor => "Tier 3 Stream (Safetensors)",
+            EngineTier::Tier1Fast => "Leafcutter T1 Fast (CPU)",
+            EngineTier::Tier2LargeGguf => "Leafcutter T2 Stream (GGUF)",
+            EngineTier::Tier3LargeSafetensor => "Leafcutter T3 Stream (Safetensors)",
+            EngineTier::Tier4Gpu => "Leafcutter T4 GPU (Vulkan/CUDA/Metal/Basalt)",
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
-            EngineTier::Tier1Fast => "Tier 1 Fast",
-            EngineTier::Tier2LargeGguf => "Tier 2 Stream",
-            EngineTier::Tier3LargeSafetensor => "Tier 3 Stream",
+            EngineTier::Tier1Fast => "Leafcutter T1",
+            EngineTier::Tier2LargeGguf => "Leafcutter T2",
+            EngineTier::Tier3LargeSafetensor => "Leafcutter T3",
+            EngineTier::Tier4Gpu => "Leafcutter T4 GPU",
         }
     }
 }
@@ -823,7 +861,7 @@ pub fn decide_engine_tier(
     }
 }
 
-pub fn route_model(model_path: &Path, _prefer_gpu: bool) -> RouteDecision {
+pub fn route_model(model_path: &Path, prefer_gpu: bool) -> RouteDecision {
     let resolved = if model_path.exists() {
         model_path.to_path_buf()
     } else {
@@ -836,6 +874,7 @@ pub fn route_model(model_path: &Path, _prefer_gpu: bool) -> RouteDecision {
     let reclaimable_avail_bytes = (ram_mb * 1024 * 1024).saturating_add(daemon::LlamaServerDaemon::active_model_bytes());
 
     let is_dir = resolved.is_dir();
+    let is_basalt = !is_dir && resolved.extension().and_then(|s| s.to_str()) == Some("basalt");
     let is_safetensors = if is_dir {
         resolved.join("config.json").exists()
     } else {
@@ -854,7 +893,14 @@ pub fn route_model(model_path: &Path, _prefer_gpu: bool) -> RouteDecision {
     let needed_bytes = model_bytes.saturating_add(reserve_bytes);
     let model_size_mb = model_bytes as f64 / 1_048_576.0;
     let ram_needed_mb = needed_bytes as f64 / 1_048_576.0;
-    let tier = decide_engine_tier(model_bytes, reclaimable_avail_bytes, total_bytes, is_safetensors);
+    let base_tier = decide_engine_tier(model_bytes, reclaimable_avail_bytes, total_bytes, is_safetensors);
+    let tier = if is_basalt {
+        EngineTier::Tier4Gpu
+    } else if base_tier == EngineTier::Tier1Fast && prefer_gpu && detect_gpu_accelerator() != GpuAccelerator::None {
+        EngineTier::Tier4Gpu
+    } else {
+        base_tier
+    };
 
     RouteDecision {
         tier,
@@ -876,8 +922,30 @@ pub async fn query_model_stream(
     mut on_token: impl FnMut(TokenType, &str),
 ) -> Result<ExecutionStats> {
     match tier {
-        EngineTier::Tier1Fast => {
-            // Priority 1: Managed llama-server daemon with KV slot pinning & speculative draft decoding
+        EngineTier::Tier1Fast | EngineTier::Tier4Gpu => {
+            // Optional external Blackwell Basalt server hook for `.basalt` packs (zero bundled bloat)
+            if tier == EngineTier::Tier4Gpu && model_name.ends_with(".basalt") {
+                let basalt_url = std::env::var("CYNAPSE_BASALT_URL")
+                    .unwrap_or_else(|_| "http://127.0.0.1:8080/v1/chat/completions".to_string());
+                let mut messages = Vec::new();
+                if !system_prompt.is_empty() {
+                    messages.push(serde_json::json!({ "role": "system", "content": system_prompt }));
+                }
+                messages.push(serde_json::json!({ "role": "user", "content": prompt }));
+                let start = Instant::now();
+                if let Ok(resp) = shared_http_client()
+                    .post(&basalt_url)
+                    .json(&serde_json::json!({ "model": model_name, "messages": messages, "stream": true }))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        return parse_http_stream(resp, model_name, start, on_token).await;
+                    }
+                }
+                anyhow::bail!("Basalt Blackwell server not reachable at {} for {}", basalt_url, model_name);
+            }
+            // Priority 1: Managed Leafcutter Tier 1/4 llama-server daemon with GPU offload & KV pinning
             let res = query_tier1_stream(endpoint, model_name, prompt, system_prompt, &mut on_token).await;
             match res {
                 Ok(stats) => Ok(stats),
@@ -1719,7 +1787,7 @@ pub async fn preload_model(endpoint: &str, model_name: &str) -> Result<()> {
     let decision = route_model(&local_path, false);
     let daemon_port = daemon::DEFAULT_DAEMON_PORT;
 
-    if decision.tier != EngineTier::Tier1Fast {
+    if !matches!(decision.tier, EngineTier::Tier1Fast | EngineTier::Tier4Gpu) {
         // Large model exceeds available RAM -> offload any active Tier 1 daemon and use Tier 2/3 streaming.
         daemon::LlamaServerDaemon::stop_active(daemon_port);
         if decision.tier == EngineTier::Tier2LargeGguf && local_path.is_file() {
@@ -1828,9 +1896,11 @@ mod tests {
 
     #[test]
     fn test_engine_tier_labels() {
-        assert_eq!(EngineTier::Tier1Fast.label(), "Tier 1 Fast (llama.cpp)");
-        assert_eq!(EngineTier::Tier2LargeGguf.label(), "Tier 2 Stream (Leafcutter)");
-        assert_eq!(EngineTier::Tier3LargeSafetensor.label(), "Tier 3 Stream (Safetensors)");
+        assert_eq!(EngineTier::Tier1Fast.label(), "Leafcutter T1 Fast (CPU)");
+        assert_eq!(EngineTier::Tier2LargeGguf.label(), "Leafcutter T2 Stream (GGUF)");
+        assert_eq!(EngineTier::Tier3LargeSafetensor.label(), "Leafcutter T3 Stream (Safetensors)");
+        assert_eq!(EngineTier::Tier4Gpu.label(), "Leafcutter T4 GPU (Vulkan/CUDA/Metal/Basalt)");
+        assert_eq!(route_model(Path::new("/models/Qwen3.8-FN-NVFP4.basalt"), true).tier, EngineTier::Tier4Gpu);
     }
 
     #[test]

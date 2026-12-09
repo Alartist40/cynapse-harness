@@ -4753,24 +4753,26 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
         let load_secs = self.preload_started_at.elapsed().as_secs();
         let engine_label = if self.is_generating {
             "● Running".to_string()
-        } else if self.active_tier == EngineTier::Tier1Fast && !is_daemon_ready && load_secs < 45 {
+        } else if matches!(self.active_tier, EngineTier::Tier1Fast | EngineTier::Tier4Gpu) && !is_daemon_ready && load_secs < 45 {
             format!("⏳ Loading... {}s", load_secs)
         } else {
             match self.active_tier {
-                EngineTier::Tier1Fast => "○ Tier 1 Ready".to_string(),
-                EngineTier::Tier2LargeGguf => "○ Tier 2 Stream".to_string(),
-                EngineTier::Tier3LargeSafetensor => "○ Tier 3 Stream".to_string(),
+                EngineTier::Tier1Fast => "○ Leafcutter T1".to_string(),
+                EngineTier::Tier2LargeGguf => "○ Leafcutter T2".to_string(),
+                EngineTier::Tier3LargeSafetensor => "○ Leafcutter T3".to_string(),
+                EngineTier::Tier4Gpu => "○ Leafcutter T4 GPU".to_string(),
             }
         };
         let engine_span = Span::styled(
             engine_label,
-            if self.is_generating || (self.active_tier == EngineTier::Tier1Fast && !is_daemon_ready && load_secs < 45) {
+            if self.is_generating || (matches!(self.active_tier, EngineTier::Tier1Fast | EngineTier::Tier4Gpu) && !is_daemon_ready && load_secs < 45) {
                 Style::default().fg(Color::Yellow)
             } else {
                 match self.active_tier {
                     EngineTier::Tier1Fast => Style::default().fg(Color::Green),
                     EngineTier::Tier2LargeGguf => Style::default().fg(Color::Cyan),
                     EngineTier::Tier3LargeSafetensor => Style::default().fg(Color::Magenta),
+                    EngineTier::Tier4Gpu => Style::default().fg(Color::LightYellow),
                 }
             },
         );
