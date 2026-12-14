@@ -1960,13 +1960,22 @@ impl TuiApp {
                         lines.push(Line::from(Span::styled("  Press Enter or Esc to return to chat.", t.dim_text())));
                     } else {
                         let elapsed = st.started_at.elapsed().as_secs();
+                        let step_pct = if st.current_step.starts_with("[4/4]") {
+                            96.0
+                        } else if st.current_step.starts_with("[3/4]") {
+                            88.0 + ((elapsed as f64).min(8.0) / 8.0) * 7.0
+                        } else if st.current_step.starts_with("[2/4]") {
+                            25.0 + 60.0 * (1.0 - (-(elapsed as f64) / 45.0).exp())
+                        } else {
+                            (8.0 + (elapsed as f64) * 3.0).min(24.0)
+                        };
                         lines.push(Line::from(vec![
                             Span::styled(format!("  {} UPDATING CYNAPSE SYSTEM...", spinner), t.header_title()),
                         ]));
                         lines.push(Line::from(Span::styled("  ──────────────────────────────────────────────────────────", Style::default().fg(Color::DarkGray))));
                         lines.push(Line::from(""));
                         lines.push(crate::harness_ui::render_synaptic_bar(
-                            None,
+                            Some(step_pct),
                             self.anim_tick,
                             36,
                             Some(elapsed),

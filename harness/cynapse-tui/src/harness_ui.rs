@@ -193,9 +193,8 @@ pub fn render_toast(f: &mut Frame, area: Rect, msg: &str, t: AppTheme) {
     f.render_widget(p, toast_area);
 }
 
-/// Unified Cynapse Synaptic Progress Bar combining:
-/// - #4 Neural Pulse Wave (`[▓▓▓▓▓░▒▓█▓▒░···]`) for determinate byte/step progress (`Some(pct)`)
-/// - #1 Synaptic Impulse (`[━━━━◐ · • · ]`) for step-by-step / indeterminate waits (`None`)
+/// Unified Cynapse #4 Neural Pulse Wave Progress Bar (`[▓▓▓▓▓░▒▓█▓▒░···]`).
+/// Determinate `Some(pct)` fills 0..100%; `None` smoothly advances along an asymptotic curve using `elapsed_secs`.
 pub fn render_synaptic_bar(
     pct: Option<f64>,
     tick: usize,
@@ -203,53 +202,33 @@ pub fn render_synaptic_bar(
     elapsed_secs: Option<u64>,
 ) -> Line<'static> {
     let w = width.clamp(12, 48);
-    let mut spans = vec![Span::styled("[", Style::default().fg(Color::DarkGray))];
-
-    match pct {
-        Some(p) => {
-            let clamped = p.clamp(0.0, 100.0);
-            let filled = ((clamped / 100.0) * w as f64).round() as usize;
-            let wave = ['░', '▒', '▓', '█', '▓', '▒', '░'];
-            let pulse_pos = (tick / 2) % w.max(1);
-            let mut left = String::new();
-            let mut right = String::new();
-            for i in 0..w {
-                if i < filled {
-                    let dist = i.abs_diff(pulse_pos);
-                    if dist < wave.len() {
-                        left.push(wave[dist]);
-                    } else {
-                        left.push('▓');
-                    }
-                } else {
-                    right.push('·');
-                }
-            }
-            spans.push(Span::styled(left, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
-            spans.push(Span::styled(right, Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled(format!("] {:>3.0}%", clamped), Style::default().fg(Color::LightCyan)));
-        }
+    let clamped = match pct {
+        Some(p) => p.clamp(0.0, 100.0),
         None => {
-            let soma = ['◐', '◓', '◑', '◒'];
-            let pos = (tick / 2) % w.max(1);
-            let mut lit = String::new();
-            let mut unlit = String::new();
-            for i in 0..w {
-                if i < pos {
-                    lit.push('━');
-                } else if i > pos {
-                    unlit.push(if i % 3 == 0 { '•' } else { '·' });
-                }
-            }
-            spans.push(Span::styled(lit, Style::default().fg(Color::Cyan)));
-            spans.push(Span::styled(
-                soma[tick % soma.len()].to_string(),
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::styled(unlit, Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled("]", Style::default().fg(Color::DarkGray)));
+            let secs = elapsed_secs.unwrap_or(1) as f64;
+            (95.0 * (1.0 - (-secs / 35.0).exp())).clamp(5.0, 95.0)
+        }
+    };
+    let filled = ((clamped / 100.0) * w as f64).round() as usize;
+    let wave = ['░', '▒', '▓', '█', '▓', '▒', '░'];
+    let pulse_pos = (tick / 2) % filled.max(1);
+    let mut left = String::with_capacity(filled * 3);
+    let mut right = String::with_capacity(w.saturating_sub(filled) * 3);
+    for i in 0..w {
+        if i < filled {
+            let dist = i.abs_diff(pulse_pos);
+            left.push(if dist < wave.len() { wave[dist] } else { '▓' });
+        } else {
+            right.push('·');
         }
     }
+
+    let mut spans = vec![
+        Span::styled("[", Style::default().fg(Color::DarkGray)),
+        Span::styled(left, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+        Span::styled(right, Style::default().fg(Color::DarkGray)),
+        Span::styled(format!("] {:>3.0}%", clamped), Style::default().fg(Color::LightCyan)),
+    ];
 
     if let Some(secs) = elapsed_secs {
         spans.push(Span::styled(
@@ -346,12 +325,12 @@ pub fn render_a2ui_card_lines(content: &str) -> Option<Vec<Line<'static>>> {
     }
 }
 
-/// 12-char Braille throughput sparkline (`⣀⣤⣶⣿`) from recent tok/s samples.
+/// 12-char block throughput sparkline (`▁▂▃▄▅▆▇█`) from recent tok/s samples (empty when idle).
 pub fn tps_sparkline(history: &std::collections::VecDeque<f64>) -> String {
     if history.is_empty() {
-        return "⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀".to_string();
+        return String::new();
     }
-    const BARS: &[char] = &['⣀', '⣄', '⣤', '⣦', '⣶', '⣷', '⣿'];
+    const BARS: &[char] = &['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let max_tps = history.iter().copied().fold(1.0_f64, f64::max);
     let mut s = String::with_capacity(12 * 3);
     for &v in history.iter().rev().take(12).collect::<Vec<_>>().into_iter().rev() {
@@ -359,7 +338,7 @@ pub fn tps_sparkline(history: &std::collections::VecDeque<f64>) -> String {
         s.push(BARS[idx.min(BARS.len() - 1)]);
     }
     while s.chars().count() < 12 {
-        s.insert(0, '⣀');
+        s.insert(0, '▁');
     }
     s
 }

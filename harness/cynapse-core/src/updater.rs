@@ -261,6 +261,15 @@ where
     }
     drop(line_tx);
     for line in line_rx {
+        let is_noise = line.contains("^~~~")
+            || line.contains("/llama.cpp/")
+            || line.starts_with('|')
+            || line.chars().next().is_some_and(|c| c.is_ascii_digit()) && line.contains(" | ")
+            || line.starts_with("note:")
+            || line.starts_with("warning:");
+        if is_noise {
+            continue;
+        }
         let short: String = line.chars().take(76).collect();
         progress(&format!("[2/4] {}", short));
     }

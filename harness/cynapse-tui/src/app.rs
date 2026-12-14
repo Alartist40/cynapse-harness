@@ -3924,10 +3924,9 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
         } else if trimmed.starts_with("### ") {
             lines.push(Line::from(Span::styled(format!("    {}", raw_line), Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD))));
         } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
-            lines.push(Line::from(vec![
-                Span::styled("    • ", Style::default().fg(Color::Cyan)),
-                Span::styled(trimmed[2..].to_string(), theme.assistant_text()),
-            ]));
+            let mut row = vec![Span::styled("    • ", Style::default().fg(Color::Cyan))];
+            row.extend(Self::render_inline_markdown(&trimmed[2..], theme.assistant_text()));
+            lines.push(Line::from(row));
         } else if trimmed.starts_with("> ") {
             lines.push(Line::from(vec![
                 Span::styled("    │ ", theme.dim_text()),
@@ -3937,11 +3936,47 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
             lines.push(Line::from(Span::styled(format!("    {}", raw_line), Style::default().fg(Color::Green))));
         } else if raw_line.starts_with('-') && !raw_line.starts_with("---") {
             lines.push(Line::from(Span::styled(format!("    {}", raw_line), Style::default().fg(Color::Red))));
+        } else if raw_line.contains("**") || raw_line.contains('`') {
+            let mut row = vec![Span::raw("    ")];
+            row.extend(Self::render_inline_markdown(raw_line, theme.assistant_text()));
+            lines.push(Line::from(row));
         } else {
             lines.push(crate::harness_ui::highlight_citation_line(&format!("    {}", raw_line), theme.assistant_text()));
         }
     }
     lines
+}
+
+fn render_inline_markdown(text: &str, base: Style) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(b_start) = rest.find("**") {
+            if let Some(b_end) = rest[b_start + 2..].find("**") {
+                if b_start > 0 {
+                    spans.push(Span::styled(rest[..b_start].to_string(), base));
+                }
+                let inner = &rest[b_start + 2..b_start + 2 + b_end];
+                spans.push(Span::styled(inner.to_string(), base.add_modifier(Modifier::BOLD)));
+                rest = &rest[b_start + 2 + b_end + 2..];
+                continue;
+            }
+        }
+        if let Some(c_start) = rest.find('`') {
+            if let Some(c_end) = rest[c_start + 1..].find('`') {
+                if c_start > 0 {
+                    spans.push(Span::styled(rest[..c_start].to_string(), base));
+                }
+                let inner = &rest[c_start + 1..c_start + 1 + c_end];
+                spans.push(Span::styled(inner.to_string(), Style::default().fg(Color::Yellow)));
+                rest = &rest[c_start + 1 + c_end + 1..];
+                continue;
+            }
+        }
+        spans.push(Span::styled(rest.to_string(), base));
+        break;
+    }
+    spans
 }
 
     fn ui(&self, f: &mut Frame) {
@@ -3989,7 +4024,8 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
         let engine_label = if self.is_generating {
             "● Running".to_string()
         } else if matches!(self.active_tier, EngineTier::Tier1Fast | EngineTier::Tier4Gpu) && !is_daemon_ready && load_secs < 45 {
-            let pulse: String = crate::harness_ui::render_synaptic_bar(None, self.anim_tick, 8, None)
+            let load_pct = ((load_secs as f64 / 30.0) * 95.0).clamp(5.0, 95.0);
+            let pulse: String = crate::harness_ui::render_synaptic_bar(Some(load_pct), self.anim_tick, 12, None)
                 .spans
                 .into_iter()
                 .map(|s| s.content.into_owned())
@@ -4179,7 +4215,17 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
                 Line::from(vec![
                     Span::styled(" Tier: ", label_style),
                     Span::styled(self.active_tier.label(), secondary_accent),
-                    Span::styled(format!(" {:.0}t/s ", self.last_tok_per_sec), t.dim_text()),
+                ]),
+                Line::from(vec![
+                    Span::styled(" Rate: ", label_style),
+                    Span::styled(
+                        if self.last_tok_per_sec > 0.0 {
+                            format!("{:.1} t/s ", self.last_tok_per_sec)
+                        } else {
+                            "idle ".to_string()
+                        },
+                        value_style,
+                    ),
                     Span::styled(crate::harness_ui::tps_sparkline(&self.throughput_history), primary_accent),
                 ]),
                 Line::from(vec![
@@ -4351,7 +4397,12 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
                     }
                     "system" => {
                         let shown = crate::harness_ui::format_tool_summary(&msg.content, self.show_tool_details);
-                        chat_lines.push(Line::from(Span::styled(format!("Info: {}", shown), t.system_text())));
+                        if shown.contains('\n') {
+                            chat_lines.push(Line::from(Span::styled("Info:", t.system_text())));
+                            chat_lines.extend(Self::render_markdown_lines(&shown, t));
+                        } else {
+                            chat_lines.push(Line::from(Span::styled(format!("Info: {}", shown), t.system_text())));
+                        }
                         chat_lines.push(Line::from(""));
                     }
                     _ => {
