@@ -775,39 +775,90 @@ pub fn find_model_file_path(model_name: &str) -> Option<std::path::PathBuf> {
     None
 }
 
-/// Synchronous model scanner for local GGUF models on disk (no async runtime required)
-pub fn fetch_native_models_sync() -> Vec<String> {
-    let mut models = Vec::new();
+/// Unified GGUF catalog entry shared across `cynapse-engine`, `doctor`, and TUI `/model`.
+#[derive(Debug, Clone)]
+pub struct GgufCatalogEntry {
+    pub name: String,
+    pub quant: String,
+    pub size_bytes: u64,
+    pub size_str: String,
+    pub profile: daemon::ModelProfile,
+    pub fit_tag: &'static str,
+}
 
+/// Infer quantization tag from a GGUF filename.
+pub fn infer_quant_tag(name: &str) -> String {
+    let upper = name.to_uppercase();
+    for q in ["Q4_K_M", "Q4_K_S", "Q5_K_M", "Q6_K", "Q8_0", "Q3_K_M", "Q2_K", "F16", "IQ4_NL"] {
+        if upper.contains(q) {
+            return q.to_string();
+        }
+    }
+    "GGUF".to_string()
+}
+
+/// Single deduplicated GGUF scanner returning sorted catalog entries with RAM-fit tags (`[FAST]`, `[BEST FIT]`, `[STREAM T2]`).
+pub fn scan_local_gguf_catalog(extra_dir: Option<&Path>) -> Vec<GgufCatalogEntry> {
     let mut search_dirs = vec![
         Path::new("./models").to_path_buf(),
         Path::new("../models").to_path_buf(),
         Path::new("models").to_path_buf(),
     ];
+    if let Some(ed) = extra_dir {
+        search_dirs.push(ed.to_path_buf());
+    }
     search_dirs.extend(extra_model_search_dirs());
-
     if let Ok(home) = std::env::var("HOME") {
-        let home_path = Path::new(&home);
-        search_dirs.push(home_path.join(".cynapse").join("models"));
-        search_dirs.push(home_path.join("Downloads").join("models"));
-        search_dirs.push(home_path.join("Downloads"));
+        let hp = Path::new(&home);
+        search_dirs.push(hp.join(".cynapse").join("models"));
+        search_dirs.push(hp.join("Downloads").join("models"));
+        search_dirs.push(hp.join("Downloads"));
     }
 
+    let avail_bytes = available_ram_mb() * 1024 * 1024;
+    let total_bytes = total_ram_mb() * 1024 * 1024;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
     for dir in &search_dirs {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|s| s.to_str()) == Some("gguf") {
-                    if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
-                        if !models.contains(&fname.to_string()) {
-                            models.push(fname.to_string());
-                        }
-                    }
-                }
+        let Ok(entries) = fs::read_dir(dir) else { continue; };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("gguf") {
+                continue;
             }
+            let Some(fname) = p.file_name().and_then(|s| s.to_str()) else { continue; };
+            if fname.ends_with(".cvec.gguf") || !seen.insert(fname.to_string()) {
+                continue;
+            }
+            let bytes = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let mb = bytes as f64 / 1_048_576.0;
+            let size_str = if mb >= 1024.0 { format!("{:.1} GB", mb / 1024.0) } else { format!("{:.0} MB", mb) };
+            let profile = daemon::detect_model_profile(&p);
+            let tier = decide_engine_tier(bytes, avail_bytes, total_bytes, false);
+            let fit_tag = if tier == EngineTier::Tier2LargeGguf {
+                "[STREAM T2]"
+            } else if profile == daemon::ModelProfile::TinyDense {
+                "[FAST]"
+            } else {
+                "[BEST FIT]"
+            };
+            out.push(GgufCatalogEntry {
+                name: fname.to_string(),
+                quant: infer_quant_tag(fname),
+                size_bytes: bytes,
+                size_str,
+                profile,
+                fit_tag,
+            });
         }
     }
-    models
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Synchronous model scanner for local GGUF models on disk (no async runtime required)
+pub fn fetch_native_models_sync() -> Vec<String> {
+    scan_local_gguf_catalog(None).into_iter().map(|e| e.name).collect()
 }
 
 /// Fetch list of available models from Cynapse Native Engine endpoint or local GGUF directories

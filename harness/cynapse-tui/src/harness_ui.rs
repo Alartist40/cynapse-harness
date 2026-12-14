@@ -346,6 +346,100 @@ pub fn render_a2ui_card_lines(content: &str) -> Option<Vec<Line<'static>>> {
     }
 }
 
+/// 12-char Braille throughput sparkline (`⣀⣤⣶⣿`) from recent tok/s samples.
+pub fn tps_sparkline(history: &std::collections::VecDeque<f64>) -> String {
+    if history.is_empty() {
+        return "⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀".to_string();
+    }
+    const BARS: &[char] = &['⣀', '⣄', '⣤', '⣦', '⣶', '⣷', '⣿'];
+    let max_tps = history.iter().copied().fold(1.0_f64, f64::max);
+    let mut s = String::with_capacity(12 * 3);
+    for &v in history.iter().rev().take(12).collect::<Vec<_>>().into_iter().rev() {
+        let idx = ((v / max_tps) * (BARS.len() - 1) as f64).round() as usize;
+        s.push(BARS[idx.min(BARS.len() - 1)]);
+    }
+    while s.chars().count() < 12 {
+        s.insert(0, '⣀');
+    }
+    s
+}
+
+/// Render a subtle right-border scroll thumb track in the chat viewport.
+pub fn render_viewport_scrollbar(f: &mut Frame, area: Rect, scroll: u16, max_scroll: u16, t: AppTheme) {
+    if area.height < 4 || max_scroll == 0 {
+        return;
+    }
+    let track_h = area.height.saturating_sub(2);
+    let thumb_y = area.y + 1 + ((scroll.min(max_scroll) as u32 * track_h.saturating_sub(1) as u32) / max_scroll.max(1) as u32) as u16;
+    let x = area.x + area.width.saturating_sub(1);
+    for row in 0..track_h {
+        let y = area.y + 1 + row;
+        let sym = if y == thumb_y { "█" } else { "│" };
+        let style = if y == thumb_y { t.active_border_style() } else { t.dim_text() };
+        f.render_widget(Paragraph::new(Span::styled(sym, style)), Rect::new(x, y, 1, 1));
+    }
+}
+
+/// Copy the latest fenced code block (or last assistant message) to Wayland/X11 clipboard.
+pub fn copy_to_clipboard(text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    for (bin, args) in [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..]), ("xsel", &["--clipboard", "--input"][..])] {
+        if let Ok(mut child) = Command::new(bin).args(args).stdin(Stdio::piped()).spawn() {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if child.wait().map(|s| s.success()).unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Extract the latest fenced code block from assistant text, or fall back to full text.
+pub fn extract_latest_code_block(text: &str) -> String {
+    if let Some(end) = text.rfind("```") {
+        let prefix = &text[..end];
+        if let Some(start) = prefix.rfind("```") {
+            let inner = &prefix[start + 3..];
+            if let Some(nl) = inner.find('\n') {
+                return inner[nl + 1..].trim_end().to_string();
+            }
+            return inner.trim().to_string();
+        }
+    }
+    text.trim().to_string()
+}
+
+/// Highlight `[cite: ...]` badges in bright cyan/amber pills inside assistant lines.
+pub fn highlight_citation_line(raw: &str, base_style: Style) -> Line<'static> {
+    if !raw.contains("[cite:") {
+        return Line::from(Span::styled(raw.to_string(), base_style));
+    }
+    let mut spans = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("[cite:") {
+        if start > 0 {
+            spans.push(Span::styled(rest[..start].to_string(), base_style));
+        }
+        if let Some(rel_end) = rest[start..].find(']') {
+            let end = start + rel_end + 1;
+            spans.push(Span::styled(
+                rest[start..end].to_string(),
+                Style::default().fg(Color::Black).bg(Color::LightCyan).add_modifier(Modifier::BOLD),
+            ));
+            rest = &rest[end..];
+        } else {
+            break;
+        }
+    }
+    if !rest.is_empty() {
+        spans.push(Span::styled(rest.to_string(), base_style));
+    }
+    Line::from(spans)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,5 +462,10 @@ mod tests {
         let quiz = r#"{"type":"quiz","question":"2+2?","options":["3","4"],"correctIndex":1,"explanation":"Basic math"}"#;
         let card = render_a2ui_card_lines(quiz).unwrap();
         assert!(card[0].to_string().contains("A2UI QUIZ"));
+        let spark = tps_sparkline(&std::collections::VecDeque::from([10.0, 20.0, 40.0]));
+        assert_eq!(spark.chars().count(), 12);
+        assert_eq!(extract_latest_code_block("hi\n```rust\nfn main() {}\n```"), "fn main() {}");
+        let cited = highlight_citation_line("Boil 3m [cite: FM 21-76].", Style::default());
+        assert!(cited.spans.len() >= 3);
     }
 }
