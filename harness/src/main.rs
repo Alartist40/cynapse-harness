@@ -108,6 +108,14 @@ enum Commands {
         #[arg(long)]
         base: Option<PathBuf>,
     },
+    /// Export a self-contained offline portable bundle (cynapse + llama-server + model + dendrite.db)
+    ExportBundle {
+        /// Path to GGUF model to package
+        model: PathBuf,
+        /// Destination bundle directory
+        #[arg(long, default_value = "./cynapse-bundle")]
+        out: PathBuf,
+    },
 }
 
 /// Resolve models directory dynamically relative to workspace first, or user home folder.
@@ -527,6 +535,10 @@ async fn main() -> Result<()> {
                     );
                 }
             }
+        }
+        Some(Commands::ExportBundle { model, out }) => {
+            let msg = cynapse_core::updater::export_portable_bundle(&model, &out)?;
+            println!("[+] {}", msg);
         }
         Some(Commands::Run { target }) => {
             if let Some(t) = target {

@@ -193,6 +193,159 @@ pub fn render_toast(f: &mut Frame, area: Rect, msg: &str, t: AppTheme) {
     f.render_widget(p, toast_area);
 }
 
+/// Unified Cynapse Synaptic Progress Bar combining:
+/// - #4 Neural Pulse Wave (`[▓▓▓▓▓░▒▓█▓▒░···]`) for determinate byte/step progress (`Some(pct)`)
+/// - #1 Synaptic Impulse (`[━━━━◐ · • · ]`) for step-by-step / indeterminate waits (`None`)
+pub fn render_synaptic_bar(
+    pct: Option<f64>,
+    tick: usize,
+    width: usize,
+    elapsed_secs: Option<u64>,
+) -> Line<'static> {
+    let w = width.clamp(12, 48);
+    let mut spans = vec![Span::styled("[", Style::default().fg(Color::DarkGray))];
+
+    match pct {
+        Some(p) => {
+            let clamped = p.clamp(0.0, 100.0);
+            let filled = ((clamped / 100.0) * w as f64).round() as usize;
+            let wave = ['░', '▒', '▓', '█', '▓', '▒', '░'];
+            let pulse_pos = (tick / 2) % w.max(1);
+            let mut left = String::new();
+            let mut right = String::new();
+            for i in 0..w {
+                if i < filled {
+                    let dist = i.abs_diff(pulse_pos);
+                    if dist < wave.len() {
+                        left.push(wave[dist]);
+                    } else {
+                        left.push('▓');
+                    }
+                } else {
+                    right.push('·');
+                }
+            }
+            spans.push(Span::styled(left, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
+            spans.push(Span::styled(right, Style::default().fg(Color::DarkGray)));
+            spans.push(Span::styled(format!("] {:>3.0}%", clamped), Style::default().fg(Color::LightCyan)));
+        }
+        None => {
+            let soma = ['◐', '◓', '◑', '◒'];
+            let pos = (tick / 2) % w.max(1);
+            let mut lit = String::new();
+            let mut unlit = String::new();
+            for i in 0..w {
+                if i < pos {
+                    lit.push('━');
+                } else if i > pos {
+                    unlit.push(if i % 3 == 0 { '•' } else { '·' });
+                }
+            }
+            spans.push(Span::styled(lit, Style::default().fg(Color::Cyan)));
+            spans.push(Span::styled(
+                soma[tick % soma.len()].to_string(),
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(unlit, Style::default().fg(Color::DarkGray)));
+            spans.push(Span::styled("]", Style::default().fg(Color::DarkGray)));
+        }
+    }
+
+    if let Some(secs) = elapsed_secs {
+        spans.push(Span::styled(
+            format!(" · {:02}:{:02}", secs / 60, secs % 60),
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+    Line::from(spans)
+}
+
+/// Live Synapse Fire indicator synced to token generation speed (`t/s`).
+pub fn synaptic_throughput_spark(tps: f64, tick: usize, active: bool) -> &'static str {
+    if !active {
+        return "·";
+    }
+    let period = if tps >= 30.0 { 1 } else if tps >= 12.0 { 2 } else { 4 };
+    const NODES: &[&str] = &["·", "✦", "◈", "✦"];
+    NODES[(tick / period) % NODES.len()]
+}
+
+/// Render A2UI JSON (`quiz`, `checklist`, `table`) as clean TUI card lines in chat.
+pub fn render_a2ui_card_lines(content: &str) -> Option<Vec<Line<'static>>> {
+    let trimmed = content.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let typ = val.get("type").and_then(|v| v.as_str())?;
+    let mut lines = Vec::new();
+    match typ {
+        "quiz" => {
+            let q = val.get("question").and_then(|v| v.as_str()).unwrap_or("Quiz");
+            lines.push(Line::from(Span::styled(
+                format!("╭─ ◈ A2UI QUIZ: {} ", q),
+                Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD),
+            )));
+            if let Some(opts) = val.get("options").and_then(|v| v.as_array()) {
+                let correct = val.get("correctIndex").and_then(|v| v.as_u64()).unwrap_or(u64::MAX) as usize;
+                for (i, opt) in opts.iter().enumerate() {
+                    let label = opt.as_str().unwrap_or("");
+                    let mark = if i == correct { "✓" } else { "○" };
+                    let color = if i == correct { Color::Green } else { Color::White };
+                    lines.push(Line::from(Span::styled(
+                        format!("│  [{}] {}. {}", mark, (b'A' + i as u8) as char, label),
+                        Style::default().fg(color),
+                    )));
+                }
+            }
+            if let Some(exp) = val.get("explanation").and_then(|v| v.as_str()) {
+                lines.push(Line::from(Span::styled(format!("╰─ {}", exp), Style::default().fg(Color::DarkGray))));
+            }
+            Some(lines)
+        }
+        "checklist" => {
+            let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("Checklist");
+            lines.push(Line::from(Span::styled(
+                format!("╭─ ◈ A2UI CHECKLIST: {} ", title),
+                Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD),
+            )));
+            if let Some(items) = val.get("items").and_then(|v| v.as_array()) {
+                for item in items {
+                    let text = item.get("text").and_then(|v| v.as_str()).or_else(|| item.as_str()).unwrap_or("");
+                    let done = item.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+                    lines.push(Line::from(Span::styled(
+                        format!("│  [{}] {}", if done { "✓" } else { " " }, text),
+                        Style::default().fg(if done { Color::Green } else { Color::White }),
+                    )));
+                }
+            }
+            lines.push(Line::from(Span::styled("╰────────────────────────", Style::default().fg(Color::DarkGray))));
+            Some(lines)
+        }
+        "table" => {
+            let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("Table");
+            lines.push(Line::from(Span::styled(
+                format!("╭─ ◈ A2UI TABLE: {} ", title),
+                Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD),
+            )));
+            if let Some(rows) = val.get("rows").and_then(|v| v.as_array()) {
+                for row in rows.iter().take(12) {
+                    if let Some(cols) = row.as_array() {
+                        let joined: Vec<String> = cols.iter().map(|c| c.as_str().unwrap_or(&c.to_string()).to_string()).collect();
+                        lines.push(Line::from(Span::styled(
+                            format!("│  {}", joined.join(" │ ")),
+                            Style::default().fg(Color::White),
+                        )));
+                    }
+                }
+            }
+            lines.push(Line::from(Span::styled("╰────────────────────────", Style::default().fg(Color::DarkGray))));
+            Some(lines)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +356,17 @@ mod tests {
         let collapsed = format_tool_summary(raw, false);
         assert!(collapsed.starts_with("[✓ Exit Status:"));
         assert_eq!(format_tool_summary(raw, true), raw);
+    }
+
+    #[test]
+    fn test_synaptic_bar_and_a2ui_card() {
+        let det = render_synaptic_bar(Some(50.0), 4, 20, Some(65));
+        assert!(det.to_string().contains("50%"));
+        assert!(det.to_string().contains("01:05"));
+        let ind = render_synaptic_bar(None, 2, 16, Some(12));
+        assert!(ind.to_string().contains("00:12"));
+        let quiz = r#"{"type":"quiz","question":"2+2?","options":["3","4"],"correctIndex":1,"explanation":"Basic math"}"#;
+        let card = render_a2ui_card_lines(quiz).unwrap();
+        assert!(card[0].to_string().contains("A2UI QUIZ"));
     }
 }

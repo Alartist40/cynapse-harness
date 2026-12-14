@@ -200,26 +200,73 @@ where
         }
     }
 
-    progress("[2/4] Updating sovereign engine & rebuilding release binary (install.sh)...");
+    // Remote-user auto-debloat: remove legacy directories/symlinks removed in newer releases
+    progress("[2/4] Debloating legacy artifacts & broken symlinks...");
+    for legacy in ["scratch", "output", "scripts", "crates", "ascii-art.txt"] {
+        let p = target_repo.join(legacy);
+        if p.is_dir() {
+            let _ = std::fs::remove_dir_all(&p);
+        } else if p.is_file() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    if let Ok(target) = std::fs::read_link(target_repo.join("bin/llama-server")) {
+        if target.to_string_lossy().to_lowercase().contains("ollama") {
+            let _ = std::fs::remove_file(target_repo.join("bin/llama-server"));
+        }
+    }
+
+    progress("[2/4] Updating sovereign engine & rebuilding release binary (streaming)...");
     let install_sh = target_repo.join("install.sh");
-    if install_sh.exists() {
-        let inst_out = Command::new("bash")
-            .arg(&install_sh)
-            .current_dir(&target_repo)
-            .output()
-            .context("Failed to run install.sh")?;
-        if !inst_out.status.success() {
-            bail!("Installer build failed: {}", String::from_utf8_lossy(&inst_out.stderr).trim());
-        }
+    let mut cmd = if install_sh.exists() {
+        let mut c = Command::new("bash");
+        c.arg(&install_sh);
+        c
     } else {
-        let build_out = Command::new("cargo")
-            .args(["build", "--release", "--bin", "cynapse"])
-            .current_dir(&target_repo)
-            .output()
-            .context("Failed to run cargo build")?;
-        if !build_out.status.success() {
-            bail!("Compilation failed: {}", String::from_utf8_lossy(&build_out.stderr).trim());
-        }
+        let mut c = Command::new("cargo");
+        c.args(["build", "--release", "--bin", "cynapse"]);
+        c
+    };
+    cmd.current_dir(&target_repo)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().context("Failed to launch updater build process")?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (line_tx, line_rx) = std::sync::mpsc::channel::<String>();
+    if let Some(out) = stdout {
+        let tx = line_tx.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            for l in BufReader::new(out).lines().flatten() {
+                let t = l.trim().to_string();
+                if !t.is_empty() {
+                    let _ = tx.send(t);
+                }
+            }
+        });
+    }
+    if let Some(err) = stderr {
+        let tx = line_tx.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            for l in BufReader::new(err).lines().flatten() {
+                let t = l.trim().to_string();
+                if !t.is_empty() {
+                    let _ = tx.send(t);
+                }
+            }
+        });
+    }
+    drop(line_tx);
+    for line in line_rx {
+        let short: String = line.chars().take(76).collect();
+        progress(&format!("[2/4] {}", short));
+    }
+    let status = child.wait().context("Failed waiting for updater build")?;
+    if !status.success() {
+        bail!("Updater build failed with exit code {:?}", status.code());
     }
 
     let bin_path = target_repo.join("target").join("release").join("cynapse");
@@ -250,6 +297,53 @@ where
         .unwrap_or_else(|| "latest".into());
 
     Ok(format!("Cynapse updated & self-healed at commit {} (~/.local/bin/cynapse). Restart Cynapse to use the new version.", head_hash))
+}
+
+/// Export a self-contained offline portable bundle (`cynapse` + `llama-server` + `lib/` + model + `dendrite.db` + `run.sh`).
+pub fn export_portable_bundle(model_path: &Path, out_dir: &Path) -> Result<String> {
+    if !model_path.exists() {
+        bail!("Model file not found: {}", model_path.display());
+    }
+    std::fs::create_dir_all(out_dir.join("bin"))?;
+    std::fs::create_dir_all(out_dir.join("lib"))?;
+    std::fs::create_dir_all(out_dir.join("models"))?;
+    std::fs::create_dir_all(out_dir.join("data"))?;
+
+    if let Ok(exe) = std::env::current_exe() {
+        std::fs::copy(&exe, out_dir.join("bin").join("cynapse"))?;
+    }
+    for cand in [Path::new("./bin/llama-server"), Path::new("~/.cynapse/bin/llama-server")] {
+        if cand.is_file() {
+            std::fs::copy(cand, out_dir.join("bin").join("llama-server"))?;
+            break;
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir("./lib") {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name() {
+                    let _ = std::fs::copy(&p, out_dir.join("lib").join(name));
+                }
+            }
+        }
+    }
+    let model_name = model_path.file_name().unwrap_or_default();
+    std::fs::copy(model_path, out_dir.join("models").join(model_name))?;
+    if Path::new("data/dendrite.db").is_file() {
+        let _ = std::fs::copy("data/dendrite.db", out_dir.join("data").join("dendrite.db"));
+    }
+    let run_sh = format!(
+        "#!/usr/bin/env bash\ncd \"$(dirname \"$0\")\"\nexport LD_LIBRARY_PATH=\"$PWD/lib:${{LD_LIBRARY_PATH:-}}\"\nexport PATH=\"$PWD/bin:$PATH\"\nexec ./bin/cynapse run \"./models/{}\"\n",
+        model_name.to_string_lossy()
+    );
+    std::fs::write(out_dir.join("run.sh"), run_sh)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(out_dir.join("run.sh"), std::fs::Permissions::from_mode(0o755));
+    }
+    Ok(format!("Exported offline portable bundle to {} (run ./run.sh)", out_dir.display()))
 }
 
 #[cfg(test)]

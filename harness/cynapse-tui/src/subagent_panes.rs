@@ -57,7 +57,7 @@ fn status_badge_and_color(status: &SubagentStatus, is_blocked: bool) -> (&'stati
     }
 }
 
-/// Renders the full-screen multi-pane Subagent Grid modal.
+/// Renders the full-screen multi-pane Subagent Grid modal with live Herdr heartbeat.
 #[allow(clippy::too_many_arguments)]
 pub fn render_subagent_grid(
     f: &mut Frame,
@@ -67,6 +67,7 @@ pub fn render_subagent_grid(
     zoomed: bool,
     blocked_task_id: Option<usize>,
     pending_summary: Option<&str>,
+    anim_tick: usize,
     t: AppTheme,
 ) {
     f.render_widget(Clear, area);
@@ -118,6 +119,14 @@ pub fn render_subagent_grid(
             let is_focused = global_idx == clamped_sel;
             let is_blocked = blocked_task_id == Some(task.id);
             let (badge, color) = status_badge_and_color(&task.status, is_blocked);
+            let now_ms = cynapse_core::subagent::SubagentManager::now_ms();
+            let elapsed_s = (task.finished_at_epoch_ms.unwrap_or(now_ms).saturating_sub(task.started_at_epoch_ms)) / 1000;
+            let pulse = if task.status == SubagentStatus::Running && !is_blocked {
+                let frames = ["◐", "◓", "◑", "◒"];
+                format!(" {} {:02}:{:02}", frames[anim_tick % frames.len()], elapsed_s / 60, elapsed_s % 60)
+            } else {
+                format!(" {:02}:{:02}", elapsed_s / 60, elapsed_s % 60)
+            };
 
             let border_style = if is_focused {
                 Style::default().fg(color).add_modifier(Modifier::BOLD)
@@ -125,7 +134,7 @@ pub fn render_subagent_grid(
                 Style::default().fg(color)
             };
 
-            let title = format!(" #{} @{} · {} ", task.id, task.bot_slug, badge);
+            let title = format!(" #{} @{} · {}{} ", task.id, task.bot_slug, badge, pulse);
             let mut lines = vec![
                 Line::from(vec![
                     Span::styled("Task: ", t.dim_text()),

@@ -150,6 +150,7 @@ pub struct DownloadProgressState {
 pub struct UpdateProgressState {
     pub is_running: bool,
     pub is_done: bool,
+    pub started_at: std::time::Instant,
     pub current_step: String,
     pub steps_log: Vec<String>,
     pub error: Option<String>,
@@ -211,6 +212,8 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/export", description: "Export current conversation to Markdown or JSON in ~/.cynapse/exports/" },
     SlashCommand { name: "/synapse", description: "Manage dynamic Synapse extension tool packs (install, enable, inspect)" },
     SlashCommand { name: "/soup", description: "Soup post-training & low-VRAM model fine-tuning profiler" },
+    SlashCommand { name: "/dream", description: "Songe Quick Dream: distill #hindsight lessons or /dream undo" },
+    SlashCommand { name: "/benchmark", description: "Hardware self-profile & optimal local model recommendation" },
     SlashCommand { name: "/clear", description: "Clear conversation history" },
     SlashCommand { name: "/exit", description: "Exit Cynapse TUI" },
 ];
@@ -413,6 +416,10 @@ pub struct TuiApp {
     pub update_notification: Arc<std::sync::Mutex<Option<String>>>,
     pub update_state: Option<UpdateProgressState>,
     pub update_rx: Option<mpsc::UnboundedReceiver<UpdateEvent>>,
+    pub doctor_rx: Option<mpsc::UnboundedReceiver<cynapse_core::doctor::DoctorReport>>,
+    pub dendrite_flash: Option<(String, std::time::Instant)>,
+    pub fix_toast: Option<(String, std::time::Instant)>,
+    pub boot_splash_until: std::time::Instant,
     pub selected_theme_idx: usize,
     pub session_rename_buf: String,
     pub available_update: Option<String>,
@@ -599,6 +606,10 @@ impl TuiApp {
             available_update: None,
             update_state: None,
             update_rx: None,
+            doctor_rx: None,
+            dendrite_flash: None,
+            fix_toast: None,
+            boot_splash_until: std::time::Instant::now() + std::time::Duration::from_millis(380),
             speculative_decoding_enabled: true,
             speculative_accepted_drafts: 0,
             speculative_total_drafts: 0,
@@ -1369,6 +1380,12 @@ impl TuiApp {
     }
 
     fn poll_update_events(&mut self) {
+        if let Some(rx) = &mut self.doctor_rx {
+            if let Ok(rep) = rx.try_recv() {
+                self.doctor_report = Some(rep);
+                self.doctor_rx = None;
+            }
+        }
         if let Some(rx) = &mut self.update_rx {
             while let Ok(event) = rx.try_recv() {
                 match event {
@@ -1398,6 +1415,10 @@ impl TuiApp {
                             st.is_running = false;
                             st.error = Some(err.clone());
                         }
+                        self.fix_toast = Some((
+                            "Update error — press /doctor to auto-repair".into(),
+                            std::time::Instant::now(),
+                        ));
                         self.messages.push(ChatMessage {
                             role: "system".into(),
                             content: format!("Update failed: {}", err),
@@ -3313,8 +3334,9 @@ impl TuiApp {
                                     self.update_state = Some(UpdateProgressState {
                                         is_running: true,
                                         is_done: false,
-                                        current_step: "[1/3] Checking repository status...".into(),
-                                        steps_log: vec!["[1/3] Initializing Cynapse update sequence...".into()],
+                                        started_at: std::time::Instant::now(),
+                                        current_step: "[1/4] Checking repository status...".into(),
+                                        steps_log: vec!["[1/4] Initializing Cynapse update sequence...".into()],
                                         error: None,
                                         success_message: None,
                                     });
@@ -3339,9 +3361,72 @@ impl TuiApp {
 
                                 if trimmed == "/doctor" || trimmed == "/doc" || trimmed == "/heal" {
                                     let db_path = dirs::home_dir().map(|h| h.join(".cynapse").join("dendrite.db")).unwrap_or_else(|| PathBuf::from("data/dendrite.db"));
-                                    let doctor = cynapse_core::doctor::CynapseDoctor::new(self.models_dir.clone(), db_path, true);
-                                    self.doctor_report = Some(doctor.run_diagnostics());
+                                    let models_dir = self.models_dir.clone();
+                                    let (dtx, drx) = mpsc::unbounded_channel();
+                                    self.doctor_rx = Some(drx);
+                                    self.doctor_report = None;
                                     self.modal = ActiveModal::Doctor;
+                                    std::thread::spawn(move || {
+                                        let doctor = cynapse_core::doctor::CynapseDoctor::new(models_dir, db_path, true);
+                                        let _ = dtx.send(doctor.run_diagnostics());
+                                    });
+                                    continue;
+                                }
+
+                                if trimmed == "/dream" || trimmed.starts_with("/dream ") {
+                                    let arg = trimmed.trim_start_matches("/dream").trim();
+                                    let rules_path = dirs::home_dir()
+                                        .map(|h| h.join(".cynapse").join("learned_rules.md"))
+                                        .unwrap_or_else(|| PathBuf::from("data/learned_rules.md"));
+                                    if arg == "undo" {
+                                        let bak = rules_path.with_extension("md.bak");
+                                        let msg = if bak.is_file() && std::fs::copy(&bak, &rules_path).is_ok() {
+                                            "✓ Songe Dream Undo: reverted learned_rules.md.".to_string()
+                                        } else {
+                                            "⚠️ Dream Undo: no .md.bak backup found.".to_string()
+                                        };
+                                        self.invalidate_zone_a_prefix();
+                                        self.messages.push(ChatMessage { role: "system".into(), content: msg, thinking: None });
+                                    } else {
+                                        match cynapse_memory::reflection::run_quick_dream(&self.graph, &rules_path) {
+                                            Ok(added) => {
+                                                self.invalidate_zone_a_prefix();
+                                                self.dendrite_flash = Some((format!("⚡ Quick Dream +{}", added), std::time::Instant::now()));
+                                                self.messages.push(ChatMessage {
+                                                    role: "system".into(),
+                                                    content: format!("✓ Songe Quick Dream distilled {} #hindsight lessons into {}.", added, rules_path.display()),
+                                                    thinking: None,
+                                                });
+                                            }
+                                            Err(e) => {
+                                                self.messages.push(ChatMessage {
+                                                    role: "system".into(),
+                                                    content: format!("⚠️ Quick Dream failed: {}", e),
+                                                    thinking: None,
+                                                });
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
+
+                                if trimmed == "/benchmark" || trimmed == "/profile" {
+                                    let gpu = cynapse_engine::detect_gpu_accelerator();
+                                    let rec = cynapse_core::downloader::recommend_model_for_hardware(self.hw_info.ram_total_mb);
+                                    let models = cynapse_engine::fetch_native_models_sync();
+                                    let msg = format!(
+                                        "📊 **Hardware Self-Profile**\n• CPU: {}c {}\n• RAM: {:.1} GB free / {:.1} GB total\n• T4 GPU: {:?}\n• Recommended tier: {}\n• Local GGUFs ({}): {}",
+                                        self.hw_info.cpu_cores,
+                                        self.hw_info.cpu_brand,
+                                        self.hw_info.ram_avail_mb as f64 / 1024.0,
+                                        self.hw_info.ram_total_mb as f64 / 1024.0,
+                                        gpu,
+                                        if self.hw_info.ram_avail_mb >= 6500 { "Leafcutter T1/T4 (4K–8K ctx, q8_0 KV)" } else { "Leafcutter T2 Stream (1B–2B Q4_K_M)" },
+                                        models.len(),
+                                        models.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+                                    );
+                                    let _ = rec;
+                                    self.messages.push(ChatMessage { role: "system".into(), content: msg, thinking: None });
                                     continue;
                                 }
 
@@ -4777,17 +4862,24 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
             },
         );
         let eq = crate::harness_ui::neural_equalizer(self.anim_tick, self.is_generating);
+        let spark = crate::harness_ui::synaptic_throughput_spark(self.last_tok_per_sec, self.anim_tick, self.is_generating);
+        let dendrite_pill = self
+            .dendrite_flash
+            .as_ref()
+            .filter(|(_, ts)| ts.elapsed().as_secs_f32() < 3.0)
+            .map(|(m, _)| format!(" │ {}", m))
+            .unwrap_or_default();
         let perf_span = Span::styled(
             if self.is_generating {
                 if let Some(ttft) = self.last_ttft_ms {
-                    format!("Perf: {:.1} t/s (TTFT: {}ms) {}", self.last_tok_per_sec, ttft, eq)
+                    format!("{} Perf: {:.1} t/s (TTFT: {}ms) {}{}", spark, self.last_tok_per_sec, ttft, eq, dendrite_pill)
                 } else {
-                    format!("Perf: {:.1} t/s {}", self.last_tok_per_sec, eq)
+                    format!("{} Perf: {:.1} t/s {}{}", spark, self.last_tok_per_sec, eq, dendrite_pill)
                 }
             } else if self.last_tok_per_sec > 0.0 {
-                format!("Perf: {:.1} t/s {}", self.last_tok_per_sec, eq)
+                format!("{} Perf: {:.1} t/s {}{}", spark, self.last_tok_per_sec, eq, dendrite_pill)
             } else {
-                format!("Perf: idle {}", eq)
+                format!("{} Perf: idle {}{}", spark, eq, dendrite_pill)
             },
             if self.is_generating {
                 Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD)
@@ -5093,8 +5185,12 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
                             }
                             chat_lines.push(Line::from(""));
                         }
-                        let parsed_lines = Self::render_markdown_lines(&msg.content, t);
-                        chat_lines.extend(parsed_lines);
+                        if let Some(card_lines) = crate::harness_ui::render_a2ui_card_lines(&msg.content) {
+                            chat_lines.extend(card_lines);
+                        } else {
+                            let parsed_lines = Self::render_markdown_lines(&msg.content, t);
+                            chat_lines.extend(parsed_lines);
+                        }
                         chat_lines.push(Line::from(""));
                     }
                     "system" => {
@@ -5222,9 +5318,15 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
             Span::raw(&self.input),
         ])];
 
+        let active_bots = self.subagent_mgr.running_count();
+        let ch_str = cynapse_engine::last_cache_hit_pct()
+            .map(|p| format!(" │ CH{}%", p))
+            .unwrap_or_default();
+        let bot_str = if active_bots > 0 { format!(" │ 🤖 {}", active_bots) } else { String::new() };
+        let strip_title = format!(" {}{}{} ", self.active_tier.short_label(), ch_str, bot_str);
         let input_bar = Paragraph::new(input_text)
             .wrap(Wrap { trim: false })
-            .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title("").border_style(t.prompt_prefix()));
+            .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title(strip_title).border_style(t.prompt_prefix()));
         f.render_widget(input_bar, main_chunks[2]);
 
         // Render terminal blinking cursor at input cursor position (multi-line aware)
@@ -5382,7 +5484,14 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
                         }
                     }
                 } else {
-                    lines.push(Line::from("Running system diagnostics..."));
+                    lines.push(Line::from("Running self-healing system diagnostics..."));
+                    lines.push(Line::from(""));
+                    lines.push(crate::harness_ui::render_synaptic_bar(
+                        None,
+                        self.anim_tick,
+                        32,
+                        Some((self.anim_tick / 10) as u64),
+                    ));
                 }
 
                 lines.push(Line::from("──────────────────────────────────────────────────────────"));
@@ -6761,8 +6870,13 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
                                 ]));
                                 lines.push(Line::from("──────────────────────────────────────────────────────────"));
 
-                                let filled = ((st.pct / 100.0) * 30.0) as usize;
-                                let bar_str = format!("[{}{}] {:.1}%", "█".repeat(filled), "░".repeat(30 - filled.min(30)), st.pct);
+                                lines.push(crate::harness_ui::render_synaptic_bar(
+                                    Some(st.pct),
+                                    self.anim_tick,
+                                    30,
+                                    None,
+                                ));
+                                let bar_str = format!("{:.1}%", st.pct);
                                 let downloaded_mb = st.downloaded_bytes as f64 / 1_048_576.0;
                                 let total_mb = st.total_bytes as f64 / 1_048_576.0;
 
@@ -6966,6 +7080,7 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
                     self.subagent_grid_zoomed,
                     blocked_id,
                     pending_summary.as_deref(),
+                    self.anim_tick,
                     t,
                 );
             }
@@ -7241,10 +7356,18 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
                         lines.push(Line::from(""));
                         lines.push(Line::from(Span::styled("  Press Enter or Esc to return to chat.", t.dim_text())));
                     } else {
+                        let elapsed = st.started_at.elapsed().as_secs();
                         lines.push(Line::from(vec![
                             Span::styled(format!("  {} UPDATING CYNAPSE SYSTEM...", spinner), t.header_title()),
                         ]));
                         lines.push(Line::from(Span::styled("  ──────────────────────────────────────────────────────────", Style::default().fg(Color::DarkGray))));
+                        lines.push(Line::from(""));
+                        lines.push(crate::harness_ui::render_synaptic_bar(
+                            None,
+                            self.anim_tick,
+                            36,
+                            Some(elapsed),
+                        ));
                         lines.push(Line::from(""));
                         lines.push(Line::from(vec![
                             Span::styled("  Current Task: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
@@ -7283,6 +7406,24 @@ pub fn render_markdown_lines(text: &str, theme: AppTheme) -> Vec<Line<'static>> 
             if ts.elapsed().as_secs_f32() < 2.5 {
                 crate::harness_ui::render_toast(f, f.area(), msg, t);
             }
+        } else if let Some((ref fmsg, ts)) = self.fix_toast {
+            if ts.elapsed().as_secs_f32() < 4.5 {
+                crate::harness_ui::render_toast(f, f.area(), fmsg, t);
+            }
+        }
+
+        // < 0.4s Synaptic Boot Splash Ignition Sequence on TUI launch
+        if std::time::Instant::now() < self.boot_splash_until && self.modal == ActiveModal::None {
+            let splash_area = centered_rect(54, 24, f.area());
+            f.render_widget(Clear, splash_area);
+            let splash = Paragraph::new(vec![
+                Line::from(Span::styled(" ◈ CYNAPSE NEURAL IGNITION", t.header_title())),
+                Line::from(""),
+                crate::harness_ui::render_synaptic_bar(Some(100.0), self.anim_tick, 28, None),
+                Line::from(Span::styled(" Leafcutter T1–T4 · Dendrite SQLite · Zero-Breach Ready", t.dim_text())),
+            ])
+            .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(t.active_border_style()));
+            f.render_widget(splash, splash_area);
         }
     }
 
