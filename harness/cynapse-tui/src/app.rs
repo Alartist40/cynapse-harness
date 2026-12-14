@@ -582,7 +582,7 @@ impl TuiApp {
                 let worker_slot = slot.clone();
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     handle.spawn(async move {
-                        let repo_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                        let repo_dir = cynapse_core::updater::resolve_cynapse_repo_dir();
                         if let Ok(Some(info)) = cynapse_core::updater::check_for_updates(&repo_dir) {
                             if info.has_update {
                                 if let Ok(mut lock) = worker_slot.lock() {
@@ -3320,7 +3320,7 @@ impl TuiApp {
                                     });
                                     self.modal = ActiveModal::Updater;
 
-                                    let repo_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                                    let repo_dir = cynapse_core::updater::resolve_cynapse_repo_dir();
                                     std::thread::spawn(move || {
                                         let res = cynapse_core::updater::execute_update(&repo_dir, |step| {
                                             let _ = tx.send(UpdateEvent::Step(step.to_string()));

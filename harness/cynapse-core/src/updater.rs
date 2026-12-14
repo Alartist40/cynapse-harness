@@ -2,9 +2,29 @@
 //!
 //! Provides non-blocking remote version/commit polling and one-command `/update` execution.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use anyhow::{bail, Context, Result};
+
+const DEFAULT_REPO_URL: &str = "https://github.com/Alartist40/cynapse-harness.git";
+
+/// Resolves the active Cynapse git repository directory (`./` or `~/.cynapse/repo`),
+/// so `/update` works regardless of what working directory the user launched `cynapse` from.
+pub fn resolve_cynapse_repo_dir() -> PathBuf {
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join(".git").exists() && cwd.join("Cargo.toml").exists() {
+            return cwd;
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        let repo = home.join(".cynapse").join("repo");
+        if repo.join(".git").exists() {
+            return repo;
+        }
+        return repo;
+    }
+    PathBuf::from(".")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateInfo {
@@ -113,109 +133,123 @@ pub fn check_for_updates(repo_dir: &Path) -> Result<Option<UpdateInfo>> {
     }))
 }
 
-/// Executes full update sequence: git pull, cargo build --release, and binary verification.
+/// Executes full zero-skill update sequence:
+/// 1. Resolves or clones `~/.cynapse/repo`
+/// 2. Pulls latest `main` cleanly (`fetch` + `reset --hard` fallback so users never hit merge conflicts)
+/// 3. Rebuilds sovereign `llama-server` + `cynapse` release binary, installs to `~/.local/bin/cynapse`,
+///    cleans legacy bloat, and runs `cynapse doctor --fix`.
 pub fn execute_update<F>(repo_dir: &Path, mut progress: F) -> Result<String>
 where
     F: FnMut(&str),
 {
-    progress("[1/3] Checking repository status...");
-    let status_out = Command::new("git")
-        .args(["status", "--porcelain"])
-        .current_dir(repo_dir)
-        .output()
-        .context("Failed to check git status")?;
-
-    let dirty = !status_out.stdout.is_empty();
-    if dirty {
-        progress("[1/3] Stashing local changes to prevent merge conflicts...");
-        let _ = Command::new("git")
-            .args(["stash", "save", "cynapse-auto-update"])
-            .current_dir(repo_dir)
-            .output();
-    }
-
-    // Get current branch
-    let branch_out = Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(repo_dir)
-        .output()
-        .context("Failed to query git branch")?;
-    let branch = String::from_utf8_lossy(&branch_out.stdout).trim().to_string();
-    let branch = if branch.is_empty() { "main".to_string() } else { branch };
-
-    progress(&format!("[2/3] Fetching remote branch '{}' from origin...", branch));
-    let _ = Command::new("git")
-        .args(["fetch", "origin", &branch])
-        .current_dir(repo_dir)
-        .output();
-
-    let remote_ref = format!("origin/{}", branch);
-    let is_ancestor = Command::new("git")
-        .args(["merge-base", "--is-ancestor", &remote_ref, "HEAD"])
-        .current_dir(repo_dir)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-
-    if is_ancestor {
-        progress(&format!("Local '{}' is already up to date with {}.", branch, remote_ref));
+    let target_repo = if repo_dir.join(".git").exists() && repo_dir.join("Cargo.toml").exists() {
+        repo_dir.to_path_buf()
     } else {
-        progress(&format!("[2/3] Fast-forwarding local '{}' from {}...", branch, remote_ref));
-        let pull_out = Command::new("git")
-            .args(["pull", "--ff-only", "origin", &branch])
-            .current_dir(repo_dir)
-            .output()
-            .context("Failed to run git pull")?;
+        resolve_cynapse_repo_dir()
+    };
 
-        if !pull_out.status.success() {
-            let err = String::from_utf8_lossy(&pull_out.stderr);
-            if dirty {
-                let _ = Command::new("git")
-                    .args(["stash", "pop"])
-                    .current_dir(repo_dir)
-                    .output();
+    if !target_repo.join(".git").exists() {
+        progress("[1/4] Downloading Cynapse repository to ~/.cynapse/repo...");
+        if let Some(parent) = target_repo.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let clone_out = Command::new("git")
+            .args(["clone", "--depth", "1", DEFAULT_REPO_URL])
+            .arg(&target_repo)
+            .output()
+            .context("Failed to clone Cynapse repository")?;
+        if !clone_out.status.success() {
+            bail!("Git clone failed: {}", String::from_utf8_lossy(&clone_out.stderr).trim());
+        }
+    } else {
+        progress("[1/4] Checking repository & syncing latest origin/main...");
+        let branch_out = Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .current_dir(&target_repo)
+            .output()
+            .context("Failed to query git branch")?;
+        let branch = String::from_utf8_lossy(&branch_out.stdout).trim().to_string();
+        let branch = if branch.is_empty() || branch == "HEAD" { "main".to_string() } else { branch };
+
+        let fetch_out = Command::new("git")
+            .args(["fetch", "origin", &branch])
+            .current_dir(&target_repo)
+            .output()
+            .context("Failed to fetch updates from origin")?;
+        if !fetch_out.status.success() {
+            bail!("Git fetch failed (check internet connection): {}", String::from_utf8_lossy(&fetch_out.stderr).trim());
+        }
+
+        let remote_ref = format!("origin/{}", branch);
+        let pull_ok = Command::new("git")
+            .args(["pull", "--ff-only", "origin", &branch])
+            .current_dir(&target_repo)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !pull_ok {
+            progress("[1/4] Resolving diverged local state cleanly against origin...");
+            let reset_out = Command::new("git")
+                .args(["reset", "--hard", &remote_ref])
+                .current_dir(&target_repo)
+                .output()
+                .context("Failed to reset to remote branch")?;
+            if !reset_out.status.success() {
+                bail!("Git sync failed: {}", String::from_utf8_lossy(&reset_out.stderr).trim());
             }
-            bail!("Git pull failed: {}", err.trim());
         }
     }
 
-    if dirty {
-        progress("Restoring stashed changes...");
-        let _ = Command::new("git")
-            .args(["stash", "pop"])
-            .current_dir(repo_dir)
-            .output();
+    progress("[2/4] Updating sovereign engine & rebuilding release binary (install.sh)...");
+    let install_sh = target_repo.join("install.sh");
+    if install_sh.exists() {
+        let inst_out = Command::new("bash")
+            .arg(&install_sh)
+            .current_dir(&target_repo)
+            .output()
+            .context("Failed to run install.sh")?;
+        if !inst_out.status.success() {
+            bail!("Installer build failed: {}", String::from_utf8_lossy(&inst_out.stderr).trim());
+        }
+    } else {
+        let build_out = Command::new("cargo")
+            .args(["build", "--release", "--bin", "cynapse"])
+            .current_dir(&target_repo)
+            .output()
+            .context("Failed to run cargo build")?;
+        if !build_out.status.success() {
+            bail!("Compilation failed: {}", String::from_utf8_lossy(&build_out.stderr).trim());
+        }
     }
 
-    progress("[3/3] Compiling optimized release binary (cargo build --release --bin cynapse)...");
-    let build_out = Command::new("cargo")
-        .args(["build", "--release", "--bin", "cynapse"])
-        .current_dir(repo_dir)
-        .output()
-        .context("Failed to run cargo build")?;
-
-    if !build_out.status.success() {
-        let err = String::from_utf8_lossy(&build_out.stderr);
-        bail!("Compilation failed: {}", err.trim());
-    }
-
-    let bin_path = repo_dir.join("target").join("release").join("cynapse");
+    let bin_path = target_repo.join("target").join("release").join("cynapse");
     if !bin_path.exists() {
         bail!("Build completed but binary not found at {:?}", bin_path);
     }
 
+    progress("[3/4] Installing updated binary to ~/.local/bin/cynapse...");
+    if let Some(home) = dirs::home_dir() {
+        let local_bin = home.join(".local").join("bin");
+        let _ = std::fs::create_dir_all(&local_bin);
+        let _ = std::fs::copy(&bin_path, local_bin.join("cynapse"));
+    }
+
+    progress("[4/4] Running self-healing Doctor & cleanup...");
+    let _ = Command::new(&bin_path)
+        .args(["doctor", "--fix"])
+        .current_dir(&target_repo)
+        .output();
+
     let head_out = Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
-        .current_dir(repo_dir)
+        .current_dir(&target_repo)
         .output()
         .ok();
     let head_hash = head_out
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "latest".into());
 
-    Ok(format!("Cynapse release binary successfully built at ./target/release/cynapse (commit {}). Restart Cynapse to run updated binary.", head_hash))
+    Ok(format!("Cynapse updated & self-healed at commit {} (~/.local/bin/cynapse). Restart Cynapse to use the new version.", head_hash))
 }
 
 #[cfg(test)]

@@ -279,6 +279,23 @@ pub fn detect_gpu_accelerator() -> GpuAccelerator {
     GpuAccelerator::None
 }
 
+/// Probe optional external Magnitude OpenAI-compatible server (`CYNAPSE_MAGNITUDE_URL` or `127.0.0.1:8000`).
+pub fn detect_magnitude_endpoint() -> Option<String> {
+    if let Ok(url) = std::env::var("CYNAPSE_MAGNITUDE_URL") {
+        let trimmed = url.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    use std::net::{SocketAddr, TcpStream};
+    if let Ok(addr) = "127.0.0.1:8000".parse::<SocketAddr>() {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok() {
+            return Some("http://127.0.0.1:8000/v1/chat/completions".to_string());
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EngineTier {
     Tier1Fast,
@@ -293,7 +310,7 @@ impl EngineTier {
             EngineTier::Tier1Fast => "Leafcutter T1 Fast (CPU)",
             EngineTier::Tier2LargeGguf => "Leafcutter T2 Stream (GGUF)",
             EngineTier::Tier3LargeSafetensor => "Leafcutter T3 Stream (Safetensors)",
-            EngineTier::Tier4Gpu => "Leafcutter T4 GPU (Vulkan/CUDA/Metal/Basalt)",
+            EngineTier::Tier4Gpu => "Leafcutter T4 GPU (Vulkan/CUDA/Metal/Basalt/Magnitude)",
         }
     }
 
@@ -944,6 +961,30 @@ pub async fn query_model_stream(
                     }
                 }
                 anyhow::bail!("Basalt Blackwell server not reachable at {} for {}", basalt_url, model_name);
+            }
+            // Optional external Magnitude OpenAI-compatible server hook (SSD/RAM/GPU MoE streaming, zero bloat)
+            if tier == EngineTier::Tier4Gpu
+                && (std::env::var("CYNAPSE_T4_BACKEND").as_deref() == Ok("magnitude")
+                    || std::env::var("CYNAPSE_MAGNITUDE_URL").is_ok())
+            {
+                if let Some(mag_url) = detect_magnitude_endpoint() {
+                    let mut messages = Vec::new();
+                    if !system_prompt.is_empty() {
+                        messages.push(serde_json::json!({ "role": "system", "content": system_prompt }));
+                    }
+                    messages.push(serde_json::json!({ "role": "user", "content": prompt }));
+                    let start = Instant::now();
+                    if let Ok(resp) = shared_http_client()
+                        .post(&mag_url)
+                        .json(&serde_json::json!({ "model": model_name, "messages": messages, "stream": true }))
+                        .send()
+                        .await
+                    {
+                        if resp.status().is_success() {
+                            return parse_http_stream(resp, model_name, start, on_token).await;
+                        }
+                    }
+                }
             }
             // Priority 1: Managed Leafcutter Tier 1/4 llama-server daemon with GPU offload & KV pinning
             let res = query_tier1_stream(endpoint, model_name, prompt, system_prompt, &mut on_token).await;
@@ -1899,7 +1940,7 @@ mod tests {
         assert_eq!(EngineTier::Tier1Fast.label(), "Leafcutter T1 Fast (CPU)");
         assert_eq!(EngineTier::Tier2LargeGguf.label(), "Leafcutter T2 Stream (GGUF)");
         assert_eq!(EngineTier::Tier3LargeSafetensor.label(), "Leafcutter T3 Stream (Safetensors)");
-        assert_eq!(EngineTier::Tier4Gpu.label(), "Leafcutter T4 GPU (Vulkan/CUDA/Metal/Basalt)");
+        assert_eq!(EngineTier::Tier4Gpu.label(), "Leafcutter T4 GPU (Vulkan/CUDA/Metal/Basalt/Magnitude)");
         assert_eq!(route_model(Path::new("/models/Qwen3.8-FN-NVFP4.basalt"), true).tier, EngineTier::Tier4Gpu);
     }
 

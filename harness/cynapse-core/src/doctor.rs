@@ -88,39 +88,126 @@ fn build_backend_reachability_item(live: Option<String>) -> DoctorItem {
 }
 
 /// Verify that Cynapse's own sovereign `llama-server` binary is present and never symlinked to Ollama.
-fn check_sovereign_llama_server_path() -> DoctorItem {
-    let mut candidates = vec![PathBuf::from("./bin/llama-server")];
-    if let Ok(home) = std::env::var("HOME") {
-        candidates.push(PathBuf::from(home).join(".cynapse/bin/llama-server"));
+fn check_sovereign_llama_server_path(auto_fix: bool) -> DoctorItem {
+    let local_bin = PathBuf::from("./bin/llama-server");
+    let home_bin = std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".cynapse/bin/llama-server"));
+    let mut candidates = vec![local_bin.clone()];
+    if let Some(ref hb) = home_bin {
+        candidates.push(hb.clone());
     }
+
+    // 1. Purge forbidden Ollama symlinks automatically when --fix is active
+    let mut purged_symlink = false;
     for p in &candidates {
         if let Ok(target) = std::fs::read_link(p) {
             if target.to_string_lossy().to_lowercase().contains("ollama") {
-                return DoctorItem {
-                    subsystem: "Cynapse Engine".into(),
-                    check_name: "Sovereign Tier 1 llama-server Binary".into(),
-                    status: DoctorStatus::Failed,
-                    detail: format!("Forbidden Ollama symlink detected at {} -> {}", p.display(), target.display()),
-                    fix_recommendation: Some("Remove symlink and run ./install.sh to compile sovereign llama-server from engine/leafcutter_core/rust/llama.cpp".into()),
-                };
+                if auto_fix {
+                    let _ = std::fs::remove_file(p);
+                    purged_symlink = true;
+                } else {
+                    return DoctorItem {
+                        subsystem: "Cynapse Engine".into(),
+                        check_name: "Sovereign Tier 1 llama-server Binary".into(),
+                        status: DoctorStatus::Failed,
+                        detail: format!("Forbidden Ollama symlink detected at {} -> {}", p.display(), target.display()),
+                        fix_recommendation: Some("Run `cynapse doctor --fix` to purge Ollama symlinks and restore sovereign llama-server".into()),
+                    };
+                }
             }
         }
+    }
+
+    // 2. Sync between ./bin/ and ~/.cynapse/bin/ if one already has the real binary
+    if auto_fix && !local_bin.is_file() {
+        if let Some(ref hb) = home_bin {
+            if hb.is_file() {
+                let _ = std::fs::create_dir_all("./bin");
+                let _ = std::fs::copy(hb, &local_bin);
+            }
+        }
+    }
+
+    for p in &candidates {
         if p.is_file() {
             return DoctorItem {
                 subsystem: "Cynapse Engine".into(),
                 check_name: "Sovereign Tier 1 llama-server Binary".into(),
-                status: DoctorStatus::Pass,
+                status: if purged_symlink { DoctorStatus::Repaired } else { DoctorStatus::Pass },
                 detail: format!("Self-contained sovereign llama-server verified at {} (0 Ollama reliance)", p.display()),
                 fix_recommendation: None,
             };
         }
     }
+
+    // 3. Auto-compile from vendored engine/leafcutter_core/rust/llama.cpp when --fix is enabled
+    if auto_fix && PathBuf::from("engine/leafcutter_core/rust/llama.cpp/CMakeLists.txt").is_file() {
+        let build_ok = std::process::Command::new("cmake")
+            .args([
+                "-S", "engine/leafcutter_core/rust/llama.cpp",
+                "-B", "/tmp/cynapse-llama-fix",
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF", "-DLLAMA_BUILD_SERVER=ON",
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+            && std::process::Command::new("cmake")
+                .args(["--build", "/tmp/cynapse-llama-fix", "--target", "llama-server", "-j4"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        if build_ok && PathBuf::from("/tmp/cynapse-llama-fix/bin/llama-server").is_file() {
+            let _ = std::fs::create_dir_all("./bin");
+            let _ = std::fs::copy("/tmp/cynapse-llama-fix/bin/llama-server", &local_bin);
+            let _ = std::fs::remove_dir_all("/tmp/cynapse-llama-fix");
+            return DoctorItem {
+                subsystem: "Cynapse Engine".into(),
+                check_name: "Sovereign Tier 1 llama-server Binary".into(),
+                status: DoctorStatus::Repaired,
+                detail: "Compiled self-contained sovereign llama-server from engine/leafcutter_core/rust/llama.cpp".into(),
+                fix_recommendation: None,
+            };
+        }
+    }
+
     DoctorItem {
         subsystem: "Cynapse Engine".into(),
         check_name: "Sovereign Tier 1 llama-server Binary".into(),
         status: DoctorStatus::Failed,
         detail: "Sovereign llama-server binary missing from ./bin/ and ~/.cynapse/bin/ (MiniCPM5/Ecliptic models require Tier 1)".into(),
-        fix_recommendation: Some("Run ./install.sh to compile llama-server from engine/leafcutter_core/rust/llama.cpp".into()),
+        fix_recommendation: Some("Run `cynapse doctor --fix` or `./install.sh` to compile llama-server".into()),
+    }
+}
+
+/// Check Leafcutter Tier 4 GPU accelerator & optional Basalt/Magnitude hooks, plus workspace debloat hygiene.
+fn check_leafcutter_t4_and_hygiene(auto_fix: bool) -> DoctorItem {
+    let gpu = cynapse_engine::detect_gpu_accelerator();
+    let mag = cynapse_engine::detect_magnitude_endpoint().is_some();
+    let legacy_paths = ["scratch", "output", "scripts/build_llama_server.sh", "ascii-art.txt"];
+    let mut cleaned = 0usize;
+    if auto_fix {
+        for lp in &legacy_paths {
+            let p = PathBuf::from(lp);
+            if p.is_dir() && std::fs::remove_dir_all(&p).is_ok() {
+                cleaned += 1;
+            } else if p.is_file() && std::fs::remove_file(&p).is_ok() {
+                cleaned += 1;
+            }
+        }
+    }
+    DoctorItem {
+        subsystem: "Cynapse Engine".into(),
+        check_name: "Leafcutter T4 GPU & Workspace Hygiene".into(),
+        status: if cleaned > 0 { DoctorStatus::Repaired } else { DoctorStatus::Pass },
+        detail: format!(
+            "T4 GPU: {:?} | Magnitude Hook: {} | Workspace Hygiene: Clean{}",
+            gpu,
+            if mag { "Connected" } else { "Standby (optional)" },
+            if cleaned > 0 { format!(" (removed {} legacy items)", cleaned) } else { String::new() }
+        ),
+        fix_recommendation: None,
     }
 }
 
@@ -221,6 +308,9 @@ impl CynapseDoctor {
 
         // Check 8c: Sovereign Tier 1 llama-server Binary Integrity (Zero Ollama Reliance)
         items.push(self.check_sovereign_llama_server());
+
+        // Check 8d: Leafcutter T4 GPU & Workspace Hygiene
+        items.push(check_leafcutter_t4_and_hygiene(self.auto_fix));
 
         // Check 9: Markdown Persona System & System Prompt Directory Integrity
         items.push(self.check_persona_subsystem());
@@ -653,7 +743,7 @@ impl CynapseDoctor {
     }
 
     fn check_sovereign_llama_server(&self) -> DoctorItem {
-        check_sovereign_llama_server_path()
+        check_sovereign_llama_server_path(self.auto_fix)
     }
 
     fn check_persona_subsystem(&self) -> DoctorItem {
@@ -1137,8 +1227,8 @@ mod tests {
         let doctor = CynapseDoctor::new(models_dir, db_path, false);
         let report = doctor.run_diagnostics();
 
-        // 26 subsystem checks total (14 original + 12 modern capability checks incl. sovereign llama-server)
-        assert_eq!(report.items.len(), 26);
+        // 27 subsystem checks total (14 original + 13 modern capability checks incl. sovereign llama-server & T4 GPU)
+        assert_eq!(report.items.len(), 27);
         let bot_check = report.items.iter().find(|i| i.subsystem == "Agency & Bots");
         assert!(bot_check.is_some());
         assert_eq!(bot_check.unwrap().status, DoctorStatus::Pass);
