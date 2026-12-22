@@ -603,7 +603,9 @@ impl TuiApp {
                     handle.spawn(async move {
                         let repo_dir = cynapse_core::updater::resolve_cynapse_repo_dir();
                         if let Ok(Some(info)) = cynapse_core::updater::check_for_updates(&repo_dir) {
-                            if info.has_update {
+                            let any_update = info.has_update
+                                || info.engine_update.as_ref().is_some_and(|e| e.has_update);
+                            if any_update {
                                 if let Ok(mut lock) = worker_slot.lock() {
                                     *lock = Some(info.summary());
                                 }

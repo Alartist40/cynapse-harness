@@ -7,6 +7,59 @@ use std::process::{Command, Stdio};
 use anyhow::{bail, Context, Result};
 
 const DEFAULT_REPO_URL: &str = "https://github.com/Alartist40/cynapse-harness.git";
+pub const LEAFCUTTER_REPO_URL: &str = "https://github.com/Alartist40/LeafcutterLLM.git";
+pub const LEAFCUTTER_PREFIX: &str = "engine/leafcutter_core";
+const LEAFCUTTER_SYNC_FILE: &str = ".leafcutter-upstream";
+
+/// Query the remote HEAD commit SHA for a given git remote URL/name and branch.
+fn ls_remote_head(repo_dir: &Path, remote: &str, branch: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["ls-remote", remote, &format!("refs/heads/{}", branch)])
+        .current_dir(repo_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if sha.is_empty() { None } else { Some(sha) }
+}
+
+/// Ensure the `leafcutter` git remote exists and points to `LEAFCUTTER_REPO_URL`.
+fn ensure_leafcutter_remote(repo_dir: &Path) {
+    let check = Command::new("git")
+        .args(["remote", "get-url", "leafcutter"])
+        .current_dir(repo_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !check {
+        let _ = Command::new("git")
+            .args(["remote", "add", "leafcutter", LEAFCUTTER_REPO_URL])
+            .current_dir(repo_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn read_leafcutter_synced_sha(repo_dir: &Path) -> Option<String> {
+    let s = std::fs::read_to_string(repo_dir.join(LEAFCUTTER_SYNC_FILE)).ok()?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+}
+
+fn write_leafcutter_synced_sha(repo_dir: &Path, sha: &str) {
+    let _ = std::fs::write(repo_dir.join(LEAFCUTTER_SYNC_FILE), format!("{}\n", sha.trim()));
+}
 
 /// Resolves the active Cynapse git repository directory (`./` or `~/.cynapse/repo`),
 /// so `/update` works regardless of what working directory the user launched `cynapse` from.
@@ -27,23 +80,45 @@ pub fn resolve_cynapse_repo_dir() -> PathBuf {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentUpdateStatus {
+    pub name: String,
+    pub current_commit: String,
+    pub remote_commit: String,
+    pub has_update: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateInfo {
     pub current_commit: String,
     pub remote_commit: String,
     pub branch: String,
     pub remote_url: String,
     pub has_update: bool,
+    pub engine_update: Option<ComponentUpdateStatus>,
 }
 
 impl UpdateInfo {
     pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
         if self.has_update {
-            format!(
-                "Update available on '{}'! Current: {} -> Remote: {}. Run /update to install.",
-                self.branch,
+            parts.push(format!(
+                "cynapse-harness {} -> {}",
                 &self.current_commit[..7.min(self.current_commit.len())],
                 &self.remote_commit[..7.min(self.remote_commit.len())]
-            )
+            ));
+        }
+        if let Some(ref eng) = self.engine_update {
+            if eng.has_update {
+                parts.push(format!(
+                    "{} {} -> {}",
+                    eng.name,
+                    &eng.current_commit[..7.min(eng.current_commit.len())],
+                    &eng.remote_commit[..7.min(eng.remote_commit.len())]
+                ));
+            }
+        }
+        if !parts.is_empty() {
+            format!("Update available ({}). Run /update to install.", parts.join(" | "))
         } else {
             format!(
                 "Up to date on '{}' ({})",
@@ -89,27 +164,13 @@ pub fn check_for_updates(repo_dir: &Path) -> Result<Option<UpdateInfo>> {
     }
     let remote_url = String::from_utf8_lossy(&remote_url_out.stdout).trim().to_string();
 
-    // 4. Query remote HEAD using ls-remote with piped stdout
-    let remote_head_out = Command::new("git")
-        .args(["ls-remote", "origin", &format!("refs/heads/{}", branch)])
-        .current_dir(repo_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output();
-
-    let remote_commit = match remote_head_out {
-        Ok(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            text.split_whitespace().next().unwrap_or("").to_string()
-        }
-        _ => return Ok(None),
+    // 4. Query remote HEAD for cynapse-harness
+    let remote_commit = match ls_remote_head(repo_dir, "origin", &branch) {
+        Some(c) => c,
+        None => return Ok(None),
     };
 
-    if remote_commit.is_empty() {
-        return Ok(None);
-    }
-
-    let has_update = if current_commit == remote_commit {
+    let harness_has_update = if current_commit == remote_commit {
         false
     } else {
         // If remote_commit is an ancestor of HEAD, local is ahead of remote, so no update needed
@@ -124,12 +185,27 @@ pub fn check_for_updates(repo_dir: &Path) -> Result<Option<UpdateInfo>> {
         !is_ancestor
     };
 
+    // 5. Query remote HEAD for LeafcutterLLM engine subtree (non-blocking best-effort)
+    let engine_update = match (
+        read_leafcutter_synced_sha(repo_dir),
+        ls_remote_head(repo_dir, LEAFCUTTER_REPO_URL, "main"),
+    ) {
+        (Some(local_sha), Some(remote_sha)) => Some(ComponentUpdateStatus {
+            name: "LeafcutterLLM".into(),
+            has_update: local_sha != remote_sha,
+            current_commit: local_sha,
+            remote_commit: remote_sha,
+        }),
+        _ => None,
+    };
+
     Ok(Some(UpdateInfo {
         current_commit,
         remote_commit,
         branch,
         remote_url,
-        has_update,
+        has_update: harness_has_update,
+        engine_update,
     }))
 }
 
@@ -197,6 +273,46 @@ where
             if !reset_out.status.success() {
                 bail!("Git sync failed: {}", String::from_utf8_lossy(&reset_out.stderr).trim());
             }
+        }
+    }
+
+    // Sync LeafcutterLLM engine subtree if upstream has new commits
+    ensure_leafcutter_remote(&target_repo);
+    if let Some(remote_lc) = ls_remote_head(&target_repo, "leafcutter", "main") {
+        let local_lc = read_leafcutter_synced_sha(&target_repo);
+        if local_lc.as_deref() != Some(remote_lc.as_str()) {
+            progress(&format!(
+                "[1/4] Syncing LeafcutterLLM engine subtree ({})...",
+                &remote_lc[..7.min(remote_lc.len())]
+            ));
+            let fetch_lc = Command::new("git")
+                .args(["fetch", "leafcutter", "main"])
+                .current_dir(&target_repo)
+                .output();
+            if fetch_lc.map(|o| o.status.success()).unwrap_or(false) {
+                let pull_lc = Command::new("git")
+                    .args([
+                        "subtree",
+                        "pull",
+                        "--prefix",
+                        LEAFCUTTER_PREFIX,
+                        "leafcutter",
+                        "main",
+                        "--squash",
+                        "-m",
+                        "chore(engine): sync LeafcutterLLM upstream",
+                    ])
+                    .current_dir(&target_repo)
+                    .output();
+                if pull_lc.map(|o| o.status.success()).unwrap_or(false) {
+                    write_leafcutter_synced_sha(&target_repo, &remote_lc);
+                    progress("[1/4] LeafcutterLLM subtree updated.");
+                } else {
+                    progress("[1/4] LeafcutterLLM subtree skipped (local edits or up to date).");
+                }
+            }
+        } else {
+            progress("[1/4] LeafcutterLLM engine already up to date.");
         }
     }
 
@@ -287,7 +403,10 @@ where
     if let Some(home) = dirs::home_dir() {
         let local_bin = home.join(".local").join("bin");
         let _ = std::fs::create_dir_all(&local_bin);
-        let _ = std::fs::copy(&bin_path, local_bin.join("cynapse"));
+        let dest = local_bin.join("cynapse");
+        let _ = std::fs::remove_file(&dest);
+        std::fs::copy(&bin_path, &dest)
+            .with_context(|| format!("Failed to install binary to {}", dest.display()))?;
     }
 
     progress("[4/4] Running self-healing Doctor & cleanup...");
@@ -367,9 +486,27 @@ mod tests {
             branch: "main".into(),
             remote_url: "https://github.com/Alartist40/cynapse-harness.git".into(),
             has_update: true,
+            engine_update: None,
         };
         assert!(info.summary().contains("Update available"));
+        assert!(info.summary().contains("cynapse-harness"));
         assert!(info.summary().contains("/update"));
+
+        let engine_only = UpdateInfo {
+            current_commit: "abc12345".into(),
+            remote_commit: "abc12345".into(),
+            branch: "main".into(),
+            remote_url: "https://github.com/Alartist40/cynapse-harness.git".into(),
+            has_update: false,
+            engine_update: Some(ComponentUpdateStatus {
+                name: "LeafcutterLLM".into(),
+                current_commit: "11111111".into(),
+                remote_commit: "22222222".into(),
+                has_update: true,
+            }),
+        };
+        assert!(engine_only.summary().contains("LeafcutterLLM"));
+        assert!(engine_only.summary().contains("Update available"));
 
         let current = UpdateInfo {
             current_commit: "abc12345".into(),
@@ -377,6 +514,7 @@ mod tests {
             branch: "main".into(),
             remote_url: "https://github.com/Alartist40/cynapse-harness.git".into(),
             has_update: false,
+            engine_update: None,
         };
         assert!(current.summary().contains("Up to date"));
     }
