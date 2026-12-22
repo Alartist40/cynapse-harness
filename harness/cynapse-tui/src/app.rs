@@ -381,6 +381,7 @@ pub struct TuiApp {
     pub last_activity_at: std::time::Instant,
     pub show_tool_details: bool,
     pub show_context_drawer: bool,
+    pub sidebar_collapsed: bool,
     pub todo_items: Vec<(bool, String)>,
     pub task_queue: std::collections::VecDeque<String>,
     pub at_picker_idx: usize,
@@ -590,6 +591,7 @@ impl TuiApp {
             last_activity_at: std::time::Instant::now(),
             show_tool_details: false,
             show_context_drawer: false,
+            sidebar_collapsed: false,
             todo_items: Vec::new(),
             task_queue: std::collections::VecDeque::new(),
             at_picker_idx: 0,
@@ -1512,6 +1514,10 @@ impl TuiApp {
                     });
                     let _ = std::fs::write(&ad_path, format!("GGUF_CYNAPSE_ADAPTER\0{}", meta));
                     self.soup_log = format!("[COMPLETE] Adapter exported to {}. Press 't' to benchmark.", ad_path.display());
+                    self.toast = Some((
+                        format!("🎉 Soup training complete — loss {:.3}!", self.soup_train_loss),
+                        std::time::Instant::now(),
+                    ));
                 }
             }
 
@@ -1593,6 +1599,10 @@ impl TuiApp {
                                 self.subagent_grid_zoomed = false;
                                 self.modal = ActiveModal::SubagentGrid;
                             }
+                            continue;
+                        }
+                        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('b') {
+                            self.sidebar_collapsed = !self.sidebar_collapsed;
                             continue;
                         }
                         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
@@ -2920,16 +2930,7 @@ impl TuiApp {
                                     && self.fix_toast.as_ref().is_some_and(|(_, ts)| ts.elapsed().as_secs_f32() < 4.5)
                                 {
                                     self.fix_toast = None;
-                                    self.doctor_report = None;
-                                    self.modal = ActiveModal::Doctor;
-                                    let (tx, rx) = mpsc::unbounded_channel();
-                                    self.doctor_rx = Some(rx);
-                                    let models_dir = self.models_dir.clone();
-                                    std::thread::spawn(move || {
-                                        let db_path = dirs::home_dir().map(|h| h.join(".cynapse").join("dendrite.db")).unwrap_or_else(|| PathBuf::from("data/dendrite.db"));
-                                        let doctor = cynapse_core::doctor::CynapseDoctor::new(models_dir, db_path, true);
-                                        let _ = tx.send(doctor.run_diagnostics());
-                                    });
+                                    self.spawn_doctor();
                                     continue;
                                 }
                                 if self.input.is_empty()
@@ -3787,6 +3788,31 @@ impl TuiApp {
         items
     }
 
+    /// Append a system message cleanly (deduplicates verbose `ChatMessage` literals).
+    pub(crate) fn push_system_msg(&mut self, content: impl Into<String>) {
+        self.messages.push(ChatMessage {
+            role: "system".into(),
+            content: content.into(),
+            thinking: None,
+        });
+    }
+
+    /// Launch async self-healing Cynapse Doctor modal in one call.
+    pub(crate) fn spawn_doctor(&mut self) {
+        let db_path = dirs::home_dir()
+            .map(|h| h.join(".cynapse").join("dendrite.db"))
+            .unwrap_or_else(|| PathBuf::from("data/dendrite.db"));
+        let models_dir = self.models_dir.clone();
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.doctor_rx = Some(rx);
+        self.doctor_report = None;
+        self.modal = ActiveModal::Doctor;
+        std::thread::spawn(move || {
+            let doctor = cynapse_core::doctor::CynapseDoctor::new(models_dir, db_path, true);
+            let _ = tx.send(doctor.run_diagnostics());
+        });
+    }
+
     pub(crate) fn scan_models_sync(&self) -> Vec<ModelItem> {
         let mut items: Vec<ModelItem> = cynapse_engine::scan_local_gguf_catalog(Some(&self.models_dir))
             .into_iter()
@@ -4024,7 +4050,8 @@ fn render_inline_markdown(text: &str, base: Style) -> Vec<Span<'static>> {
         let is_daemon_ready = self.daemon_ready.load(std::sync::atomic::Ordering::Relaxed);
         let load_secs = self.preload_started_at.elapsed().as_secs();
         let engine_label = if self.is_generating {
-            "● Running".to_string()
+            let dot = if (self.anim_tick / 3) % 2 == 0 { "●" } else { "•" };
+            format!("{} Running", dot)
         } else if matches!(self.active_tier, EngineTier::Tier1Fast | EngineTier::Tier4Gpu) && !is_daemon_ready && load_secs < 45 {
             let load_pct = ((load_secs as f64 / 30.0) * 95.0).clamp(5.0, 95.0);
             let pulse: String = crate::harness_ui::render_synaptic_bar(Some(load_pct), self.anim_tick, 12, None)
@@ -4132,12 +4159,17 @@ fn render_inline_markdown(text: &str, base: Style) -> Vec<Span<'static>> {
                 Span::styled("Model: ", t.dim_text()),
                 Span::styled(&self.active_model_name, t.active_model()),
                 Span::styled(format!(" ({})", self.active_model_quant), Style::default().fg(Color::Green)),
-                Span::styled("  │  ", t.dim_text()),
+                Span::styled(" │ ", t.dim_text()),
                 Span::styled("Engine: ", t.dim_text()),
                 engine_span,
-                Span::styled("  │  ", t.dim_text()),
+                Span::styled(" │ ", t.dim_text()),
                 perf_span,
-                Span::styled("  │  ", t.dim_text()),
+                Span::styled(" │ ", t.dim_text()),
+                crate::harness_ui::context_meter_span(
+                    self.messages.iter().map(|m| m.content.len() / 4).sum::<usize>(),
+                    8192,
+                ),
+                Span::styled(" │ ", t.dim_text()),
                 Span::styled("Spec: ", t.dim_text()),
                 spec_span,
             ])]
@@ -4147,8 +4179,8 @@ fn render_inline_markdown(text: &str, base: Style) -> Vec<Span<'static>> {
             .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title("").border_style(t.active_border_style()));
         f.render_widget(header, main_chunks[0]);
 
-        // 2. Middle Content Area: Responsive Layout (auto-collapse sidebar below 100 cols)
-        let (sidebar_area, viewport_area) = if screen_w < 100 {
+        // 2. Middle Content Area: Responsive Layout (auto-collapse sidebar below 100 cols or Ctrl+B)
+        let (sidebar_area, viewport_area) = if screen_w < 100 || self.sidebar_collapsed {
             (Rect::default(), main_chunks[1])
         } else {
             let middle_chunks = Layout::default()

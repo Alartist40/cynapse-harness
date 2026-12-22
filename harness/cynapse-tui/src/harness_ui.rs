@@ -419,6 +419,78 @@ pub fn highlight_citation_line(raw: &str, base_style: Style) -> Line<'static> {
     Line::from(spans)
 }
 
+/// Shared high-contrast rounded modal block with solid `modal_bg` (prevents transparent bleed).
+pub fn modal_block(title: impl Into<String>, t: AppTheme) -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(title.into())
+        .border_style(t.active_border_style())
+        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250)))
+}
+
+/// UTF-8 safe truncation by character count (never panics on multi-byte boundaries).
+pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    format!("{}...", s.chars().take(keep).collect::<String>())
+}
+
+/// Format byte sizes cleanly (`B`, `KB`, `MB`, `GB`).
+pub fn fmt_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+/// 3-dot color swatch preview (`● ● ●`) representing a theme's primary, secondary, and surface hues.
+pub fn theme_swatch_spans(theme: AppTheme) -> Vec<Span<'static>> {
+    let fg1 = theme.active_border_style().fg.unwrap_or(Color::Cyan);
+    let fg2 = theme.header_title().fg.unwrap_or(Color::Yellow);
+    let fg3 = theme.dim_text().fg.unwrap_or(Color::Gray);
+    vec![
+        Span::styled("●", Style::default().fg(fg1)),
+        Span::styled("●", Style::default().fg(fg2)),
+        Span::styled("● ", Style::default().fg(fg3)),
+    ]
+}
+
+/// Status bar context-window meter (`Ctx: 2.1k/8k`) with green/yellow/red thresholds.
+pub fn context_meter_span(used_tokens: usize, max_tokens: usize) -> Span<'static> {
+    let cap = max_tokens.max(1);
+    let pct = (used_tokens as f64 / cap as f64) * 100.0;
+    let color = if pct >= 85.0 {
+        Color::Red
+    } else if pct >= 60.0 {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    let fmt_k = |n: usize| {
+        if n >= 1000 {
+            format!("{:.1}k", n as f64 / 1000.0)
+        } else {
+            format!("{}", n)
+        }
+    };
+    Span::styled(
+        format!("Ctx: {}/{}", fmt_k(used_tokens), fmt_k(cap)),
+        Style::default().fg(color),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,5 +518,11 @@ mod tests {
         assert_eq!(extract_latest_code_block("hi\n```rust\nfn main() {}\n```"), "fn main() {}");
         let cited = highlight_citation_line("Boil 3m [cite: FM 21-76].", Style::default());
         assert!(cited.spans.len() >= 3);
+        assert_eq!(truncate_chars("abcdef", 5), "ab...");
+        assert_eq!(truncate_chars("日本語テスト", 4), "日...");
+        assert_eq!(fmt_bytes(2048), "2 KB");
+        assert_eq!(fmt_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(theme_swatch_spans(AppTheme::Cyberpunk).len(), 3);
+        assert!(context_meter_span(2100, 8192).content.contains("Ctx: 2.1k/8.2k"));
     }
 }

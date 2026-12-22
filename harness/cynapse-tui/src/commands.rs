@@ -115,11 +115,7 @@ impl TuiApp {
                         }
                     }
                 }
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: table,
-                    thinking: None,
-                });
+                self.push_system_msg(table);
             } else {
                 let m_a = self.models_dir.join(args[0]);
                 let m_b = self.models_dir.join(args[1]);
@@ -309,16 +305,7 @@ impl TuiApp {
         }
 
         if trimmed == "/doctor" || trimmed == "/doc" || trimmed == "/heal" {
-            let db_path = dirs::home_dir().map(|h| h.join(".cynapse").join("dendrite.db")).unwrap_or_else(|| PathBuf::from("data/dendrite.db"));
-            let models_dir = self.models_dir.clone();
-            let (dtx, drx) = mpsc::unbounded_channel();
-            self.doctor_rx = Some(drx);
-            self.doctor_report = None;
-            self.modal = ActiveModal::Doctor;
-            std::thread::spawn(move || {
-                let doctor = cynapse_core::doctor::CynapseDoctor::new(models_dir, db_path, true);
-                let _ = dtx.send(doctor.run_diagnostics());
-            });
+            self.spawn_doctor();
             return true;
         }
 

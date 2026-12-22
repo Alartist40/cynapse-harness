@@ -1,0 +1,129 @@
+name: Release Cross-Platform Cynapse Builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux-appimage:
+    name: Linux AppImage (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-latest
+            appimage_arch: x86_64
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+            appimage_arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libssl-dev libsqlite3-dev fuse file
+      - name: Build Cynapse release binary
+        run: cargo build --release --bin cynapse
+      - name: Package AppImage
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/256x256/apps
+          cp target/release/cynapse AppDir/usr/bin/cynapse
+          if [ -f cynapse-logo.jpeg ]; then
+            cp cynapse-logo.jpeg AppDir/cynapse.jpeg
+            cp cynapse-logo.jpeg AppDir/usr/share/icons/hicolor/256x256/apps/cynapse.jpeg
+          fi
+          cat > AppDir/cynapse.desktop <<'EOF'
+          [Desktop Entry]
+          Name=Cynapse
+          Exec=cynapse
+          Icon=cynapse
+          Type=Application
+          Categories=Development;Utility;
+          Terminal=true
+          EOF
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          mkdir -p "${HOME}/.cynapse/models" "${HOME}/.cynapse/data"
+          exec "${HERE}/usr/bin/cynapse" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.appimage_arch }}.AppImage"
+          chmod +x appimagetool
+          ARCH=${{ matrix.appimage_arch }} ./appimagetool --appimage-extract-and-run AppDir "cynapse-linux-${{ matrix.arch }}.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cynapse-linux-${{ matrix.arch }}
+          path: cynapse-linux-${{ matrix.arch }}.AppImage
+
+  macos:
+    name: macOS (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            label: macos-arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            label: macos-x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Cynapse (macOS)
+        run: cargo build --release --target ${{ matrix.target }} --bin cynapse
+      - name: Archive binary
+        run: |
+          tar -czf "cynapse-${{ matrix.label }}.tar.gz" -C "target/${{ matrix.target }}/release" cynapse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cynapse-${{ matrix.label }}
+          path: cynapse-${{ matrix.label }}.tar.gz
+
+  windows:
+    name: Windows (x86_64 .exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Cynapse (Windows)
+        run: cargo build --release --bin cynapse
+      - name: Package .exe zip
+        shell: pwsh
+        run: |
+          Copy-Item target\release\cynapse.exe cynapse.exe
+          Compress-Archive -Path cynapse.exe -DestinationPath cynapse-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cynapse-windows-x86_64
+          path: cynapse-windows-x86_64.zip
+
+  publish:
+    name: Publish GitHub Release
+    needs: [linux-appimage, macos, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

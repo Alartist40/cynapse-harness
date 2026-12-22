@@ -1228,21 +1228,15 @@ impl TuiApp {
                     } else {
                         Style::default().fg(Color::Rgb(235, 240, 250)).bg(t.modal_bg())
                     };
-                    let line = Line::from(vec![
-                        Span::styled(prefix, style),
-                        Span::styled(format!("{:<20}", th.name()), style),
-                        Span::styled(mark, Style::default().fg(Color::Green)),
-                    ]);
-                    items.push(ListItem::new(line));
+                    let mut row = vec![Span::styled(prefix, style)];
+                    row.extend(crate::harness_ui::theme_swatch_spans(*th));
+                    row.push(Span::styled(format!("{:<18}", th.name()), style));
+                    row.push(Span::styled(mark, Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)));
+                    items.push(ListItem::new(Line::from(row)));
                 }
 
                 let list = List::new(items).block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .title(" Theme Switcher (↑↓ preview · Enter apply · Esc close) ")
-                        .border_style(t.active_border_style())
-                        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))),
+                    crate::harness_ui::modal_block(" Theme Switcher (↑↓ preview · Enter apply · Esc close) ", *t),
                 );
                 f.render_widget(list, area);
             }
@@ -1290,12 +1284,7 @@ impl TuiApp {
                 }
 
                 let list = List::new(items).block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .title(" Command Palette (↑↓ select · Enter run · Esc close) ")
-                        .border_style(t.active_border_style())
-                        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))),
+                    crate::harness_ui::modal_block(" Command Palette (↑↓ select · Enter run · Esc close) ", *t),
                 );
                 f.render_widget(list, area);
             }
@@ -2011,12 +2000,7 @@ impl TuiApp {
                 }
 
                 let modal = Paragraph::new(lines).block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .title(" ◖ Cynapse In-Process System Updater ◗ ")
-                        .border_style(t.active_border_style())
-                        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))),
+                    crate::harness_ui::modal_block(" ◖ Cynapse In-Process System Updater ◗ ", *t),
                 );
                 f.render_widget(modal, area);
             }
