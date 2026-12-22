@@ -33,6 +33,11 @@ impl TuiApp {
                     Line::from("  • Tab / Right Arrow : Autocomplete highlighted command"),
                     Line::from("  • Up / Down Arrow   : Navigate dropdown & modal items / Rotate 3D Pitch"),
                     Line::from("  • Left / Right      : Rotate 3D Yaw in Galaxy Memory"),
+                    Line::from("  • Ctrl+B            : Toggle sidebar (maximize chat width)"),
+                    Line::from("  • Ctrl+1..4         : Switch multi-session tabs"),
+                    Line::from("  • Ctrl+Y / /copy    : Copy latest assistant code block"),
+                    Line::from("  • Ctrl+O            : Expand/collapse tool output pills"),
+                    Line::from("  • F                 : Instant async /doctor fix on error toast"),
                     Line::from("  • PgUp / PgDn       : Scroll conversation viewport"),
                     Line::from("  • Esc / q           : Dismiss popup or close modal"),
                     Line::from(""),
@@ -984,7 +989,7 @@ impl TuiApp {
                 monitor_lines.push(Line::from(heat_spans));
                 monitor_lines.push(Line::from(vec![
                     Span::styled("  Targets: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-                    Span::styled(scan.summary_line(), Style::default().fg(Color::LightRed)),
+                    Span::styled(format!("{} [Heuristic]", scan.summary_line()), Style::default().fg(Color::LightRed)),
                 ]));
                 let pct = if self.soup_train_total > 0 {
                     (self.soup_train_step as f32 / self.soup_train_total as f32 * 100.0) as usize

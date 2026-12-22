@@ -10,6 +10,55 @@ const DEFAULT_REPO_URL: &str = "https://github.com/Alartist40/cynapse-harness.gi
 pub const LEAFCUTTER_REPO_URL: &str = "https://github.com/Alartist40/LeafcutterLLM.git";
 pub const LEAFCUTTER_PREFIX: &str = "engine/leafcutter_core";
 const LEAFCUTTER_SYNC_FILE: &str = ".leafcutter-upstream";
+const LLAMA_CPP_REPO_URL: &str = "https://github.com/ggml-org/llama.cpp.git";
+
+/// Returns the running AppImage path when launched from an AppImage bundle.
+pub fn current_appimage_path() -> Option<PathBuf> {
+    std::env::var("APPIMAGE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Update an AppImage in place by downloading the latest release artifact for the host arch.
+fn execute_appimage_update<F>(appimage_path: &Path, mut progress: F) -> Result<String>
+where
+    F: FnMut(&str),
+{
+    let arch = std::env::consts::ARCH;
+    let asset = match arch {
+        "x86_64" => "cynapse-linux-x86_64.AppImage",
+        "aarch64" => "cynapse-linux-aarch64.AppImage",
+        other => bail!("Unsupported AppImage architecture: {}", other),
+    };
+    let url = format!("https://github.com/Alartist40/cynapse-harness/releases/latest/download/{}", asset);
+    let tmp = appimage_path.with_extension("AppImage.new");
+    progress(&format!("[1/3] Downloading latest {} from GitHub Releases...", asset));
+    let status = Command::new("curl")
+        .args(["-fSL", "-o"])
+        .arg(&tmp)
+        .arg(&url)
+        .status()
+        .context("Failed to run curl to download AppImage update")?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("AppImage download failed (check internet connection or release URL: {})", url);
+    }
+    progress("[2/3] Replacing AppImage cleanly...");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
+    std::fs::rename(&tmp, appimage_path)
+        .with_context(|| format!("Failed to replace AppImage at {}", appimage_path.display()))?;
+    progress("[3/3] AppImage updated successfully.");
+    Ok(format!(
+        "Updated AppImage at {}. Restart Cynapse to launch the new release.",
+        appimage_path.display()
+    ))
+}
 
 /// Query the remote HEAD commit SHA for a given git remote URL/name and branch.
 fn ls_remote_head(repo_dir: &Path, remote: &str, branch: &str) -> Option<String> {
@@ -218,6 +267,10 @@ pub fn execute_update<F>(repo_dir: &Path, mut progress: F) -> Result<String>
 where
     F: FnMut(&str),
 {
+    if let Some(appimage) = current_appimage_path() {
+        return execute_appimage_update(&appimage, progress);
+    }
+
     let target_repo = if repo_dir.join(".git").exists() && repo_dir.join("Cargo.toml").exists() {
         repo_dir.to_path_buf()
     } else {
@@ -316,6 +369,23 @@ where
         }
     }
 
+    // Check upstream llama.cpp status cleanly (non-fatal if offline or vendored copy)
+    let llama_dir = target_repo.join("engine/leafcutter_core/rust/llama.cpp");
+    if llama_dir.exists() {
+        if let Some(remote_llama) = ls_remote_head(&target_repo, LLAMA_CPP_REPO_URL, "master") {
+            let short = &remote_llama[..7.min(remote_llama.len())];
+            if llama_dir.join(".git").exists() {
+                progress(&format!("[1/4] Pulling upstream llama.cpp ({})...", short));
+                let _ = Command::new("git")
+                    .args(["pull", "--ff-only", LLAMA_CPP_REPO_URL, "master"])
+                    .current_dir(&llama_dir)
+                    .output();
+            } else {
+                progress(&format!("[1/4] Upstream llama.cpp master at {} (vendored copy).", short));
+            }
+        }
+    }
+
     // Remote-user auto-debloat: remove legacy directories/symlinks removed in newer releases
     progress("[2/4] Debloating legacy artifacts & broken symlinks...");
     for legacy in ["scratch", "output", "scripts", "crates", "ascii-art.txt"] {
@@ -387,7 +457,16 @@ where
             continue;
         }
         let short: String = line.chars().take(76).collect();
-        progress(&format!("[2/4] {}", short));
+        let label = if short.contains("Configuring") || short.contains("cmake") {
+            format!("[2/4] Configuring llama.cpp (CMake): {}", short)
+        } else if short.contains("llama-server") || short.contains("Linking CXX") {
+            format!("[2/4] Compiling llama-server: {}", short)
+        } else if short.contains("Compiling ") || short.contains("Finished ") {
+            format!("[2/4] Building Cynapse: {}", short)
+        } else {
+            format!("[2/4] {}", short)
+        };
+        progress(&label);
     }
     let status = child.wait().context("Failed waiting for updater build")?;
     if !status.success() {

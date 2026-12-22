@@ -104,14 +104,14 @@ impl TuiApp {
             let args: Vec<&str> = trimmed.split_whitespace().skip(1).collect();
             let hist = PathBuf::from("data/eval_history.json");
             if args.len() < 2 {
-                let mut table = String::from("Usage: `/eval <model_a.gguf> <model_b.gguf>`\n\n| Model | TPS | TTFT (ms) | Status |\n| --- | --- | --- | --- |\n");
+                let mut table = String::from("Usage: `/eval <model_a.gguf> <model_b.gguf>`\n\n| Model A | A t/s | Model B | B t/s | Winner |\n| --- | --- | --- | --- | --- |\n");
                 if let Ok(raw) = std::fs::read_to_string(&hist) {
-                    if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
-                        for row in arr.iter().rev().take(6) {
-                            let m = row["model"].as_str().unwrap_or("-");
-                            let tps = row["tok_per_sec"].as_f64().unwrap_or(0.0);
-                            let ttft = row["ttft_ms"].as_u64().unwrap_or(0);
-                            table.push_str(&format!("| `{}` | {:.1} | {} | logged |\n", m, tps, ttft));
+                    if let Ok(records) = serde_json::from_str::<Vec<cynapse_core::eval::EvalRunRecord>>(&raw) {
+                        for rec in records.iter().rev().take(6) {
+                            let avg_a = if rec.results_a.is_empty() { 0.0 } else { rec.results_a.iter().map(|r| r.gen_tps).sum::<f64>() / rec.results_a.len() as f64 };
+                            let avg_b = if rec.results_b.is_empty() { 0.0 } else { rec.results_b.iter().map(|r| r.gen_tps).sum::<f64>() / rec.results_b.len() as f64 };
+                            let winner = if avg_a >= avg_b { &rec.model_a } else { &rec.model_b };
+                            table.push_str(&format!("| `{}` | {:.1} | `{}` | {:.1} | `{}` |\n", rec.model_a, avg_a, rec.model_b, avg_b, winner));
                         }
                     }
                 }
@@ -377,7 +377,7 @@ impl TuiApp {
             } else {
                 self.messages.push(ChatMessage {
                     role: "system".into(),
-                    content: "🎙️ `/mic` requires `arecord` + `whisper-cli` installed locally for offline voice input.".into(),
+                    content: "🎙️ `/mic` [Coming Soon] — offline voice input (`arecord` + `whisper-cli`) is planned for a future release.".into(),
                     thinking: None,
                 });
             }

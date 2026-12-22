@@ -89,6 +89,7 @@ cd cynapse-harness
 ## Shortcuts
 
 - `Ctrl+P` — Command palette
+- `Ctrl+B` — Toggle sidebar (maximize chat width)
 - `Ctrl+1..4` — Switch multi-session tabs
 - `Ctrl+Y` — Copy latest assistant code block
 - `Ctrl+D` — Context drawer

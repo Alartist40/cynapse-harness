@@ -214,7 +214,7 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/dream", description: "Songe Quick Dream: distill #hindsight lessons or /dream undo" },
     SlashCommand { name: "/benchmark", description: "Hardware self-profile & optimal local model recommendation" },
     SlashCommand { name: "/copy", description: "Copy latest assistant code block to clipboard (Ctrl+Y)" },
-    SlashCommand { name: "/mic", description: "Offline voice-to-prompt via local whisper-cli/arecord" },
+    SlashCommand { name: "/mic", description: "[Coming Soon] Offline voice-to-prompt via local whisper-cli/arecord" },
     SlashCommand { name: "/commit", description: "Stage & draft AI commit message from git diff" },
     SlashCommand { name: "/diff", description: "Local AI diff & security review of staged/unstaged changes" },
     SlashCommand { name: "/clear", description: "Clear conversation history" },
@@ -493,6 +493,11 @@ impl TuiApp {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let hw_info = probe_hardware_info();
+        let active_model_name = if !active_model_name.is_empty() && models_dir.join(&active_model_name).exists() {
+            active_model_name
+        } else {
+            "No model — /pull".to_string()
+        };
         let initial_tier = route_model(&models_dir.join(&active_model_name), false).tier;
         let reflection_worker = ReflectionWorker::new(graph.clone(), store.clone());
         let (subagent_tx, subagent_rx) = mpsc::unbounded_channel();
@@ -1487,37 +1492,58 @@ impl TuiApp {
             }
 
             if self.soup_is_training {
-                self.soup_train_step = (self.soup_train_step + 1).min(self.soup_train_total);
-                let progress = self.soup_train_step as f32 / self.soup_train_total as f32;
-                self.soup_train_loss = (2.40 * (1.0 - progress * 0.72)).max(0.38);
-                let num_layers = if self.active_model_name.contains("0.5b") { 24 } else { 32 };
-                let layer_idx = (self.soup_train_step % num_layers) + 1;
-                self.soup_log = format!("[Step {}/{}] Streaming Layer {}/{} (r=16) | Loss: {:.3} | Speed: 14.8 tok/s", self.soup_train_step, self.soup_train_total, layer_idx, num_layers, self.soup_train_loss);
-                if self.soup_train_step % 6 == 0 {
-                    self.soup_loss_history.push(self.soup_train_loss);
-                    if self.soup_loss_history.len() > 32 {
-                        self.soup_loss_history.remove(0);
+                self.soup_is_training = false;
+                let base_path = self.models_dir.join(&self.active_model_name);
+                let clean_model = self.active_model_name.trim_end_matches(".gguf");
+                let ad_dir = PathBuf::from("models/adapters");
+                let _ = std::fs::create_dir_all(&ad_dir);
+                let targets_path = ad_dir.join(format!("{}-targets.json", clean_model));
+                let n_layers = if self.active_model_name.to_lowercase().contains("0.5b") {
+                    24
+                } else if self.active_model_name.to_lowercase().contains("9b") {
+                    40
+                } else {
+                    32
+                };
+                let scan = cynapse_core::weight_heatmap::estimate_layer_scores(&self.active_model_name, n_layers);
+                let _ = scan.save_targets(&targets_path);
+
+                let ds = PathBuf::from(&self.soup_dataset_path);
+                if !base_path.exists() {
+                    self.soup_log = format!("[ERROR] Base model not found: {}", base_path.display());
+                } else if !ds.is_file() {
+                    self.soup_log = format!("[ERROR] Dataset not found: {} (press 'g' or set path)", ds.display());
+                } else if let Ok(exe) = std::env::current_exe() {
+                    let out_f16 = self.models_dir.join(format!("{}-soup-F16.gguf", clean_model));
+                    let out_q4 = self.models_dir.join(format!("{}-soup-Q4_K_M.gguf", clean_model));
+                    let spawned = std::process::Command::new(exe)
+                        .args([
+                            "soup", "train",
+                            "--base", &base_path.to_string_lossy(),
+                            "--data", &self.soup_dataset_path,
+                            "--out", &out_f16.to_string_lossy(),
+                            "--q4", &out_q4.to_string_lossy(),
+                        ])
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                    match spawned {
+                        Ok(child) => {
+                            self.soup_log = format!(
+                                "[RUNNING pid={}] Real Soup F16 training launched -> {} (targets saved: {})",
+                                child.id(),
+                                out_f16.display(),
+                                targets_path.display()
+                            );
+                            self.toast = Some((
+                                format!("🚀 Soup training started (PID {})", child.id()),
+                                std::time::Instant::now(),
+                            ));
+                        }
+                        Err(e) => {
+                            self.soup_log = format!("[ERROR] Failed to spawn cynapse soup train: {}", e);
+                        }
                     }
-                }
-                if self.soup_train_step >= self.soup_train_total {
-                    self.soup_is_training = false;
-                    let ad_dir = PathBuf::from("models/adapters");
-                    let _ = std::fs::create_dir_all(&ad_dir);
-                    let clean_model = self.active_model_name.trim_end_matches(".gguf");
-                    let ad_path = ad_dir.join(format!("{}-lora.gguf", clean_model));
-                    let meta = serde_json::json!({
-                        "format": "GGUF-ADAPTER-v1",
-                        "base_model": self.active_model_name,
-                        "trained_steps": self.soup_train_total,
-                        "final_loss": self.soup_train_loss,
-                        "dataset": self.soup_dataset_path
-                    });
-                    let _ = std::fs::write(&ad_path, format!("GGUF_CYNAPSE_ADAPTER\0{}", meta));
-                    self.soup_log = format!("[COMPLETE] Adapter exported to {}. Press 't' to benchmark.", ad_path.display());
-                    self.toast = Some((
-                        format!("🎉 Soup training complete — loss {:.3}!", self.soup_train_loss),
-                        std::time::Instant::now(),
-                    ));
                 }
             }
 
@@ -4019,7 +4045,7 @@ fn render_inline_markdown(text: &str, base: Style) -> Vec<Span<'static>> {
 
         // Top Header Bar (3 lines wide, 4 lines compact), Middle Content (Min 5), Bottom Input (Dynamic 3..8 lines)
         let screen_w = f.area().width;
-        let header_height = if screen_w < 90 { 4 } else { 3 };
+        let header_height = if screen_w < 120 { 4 } else { 3 };
         let main_chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -4125,7 +4151,7 @@ fn render_inline_markdown(text: &str, base: Style) -> Vec<Span<'static>> {
             },
         );
 
-        let header_lines = if screen_w < 90 {
+        let header_lines = if screen_w < 120 {
             // Two-line compact header preserves tok/s animation & status on small terminals
             vec![
                 Line::from(vec![
