@@ -54,6 +54,12 @@ impl HeatmapScan {
         )
     }
 
+    /// Load a previously saved target manifest from disk.
+    pub fn load_targets(path: &Path) -> Option<Self> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
     /// Persist the auto-collected target manifest to disk for offline Soup training.
     pub fn save_targets(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {

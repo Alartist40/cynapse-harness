@@ -1509,30 +1509,44 @@ impl TuiApp {
                 let _ = scan.save_targets(&targets_path);
 
                 let ds = PathBuf::from(&self.soup_dataset_path);
-                if !base_path.exists() {
+                let is_f16 = self.active_model_name.to_lowercase().contains("f16");
+                if !is_f16 {
+                    self.soup_log = format!(
+                        "[GUARD] Pure-Rust Soup requires an F16 base model (selected: {}). Switch to an *-F16.gguf model first.",
+                        self.active_model_name
+                    );
+                } else if !base_path.exists() {
                     self.soup_log = format!("[ERROR] Base model not found: {}", base_path.display());
                 } else if !ds.is_file() {
                     self.soup_log = format!("[ERROR] Dataset not found: {} (press 'g' or set path)", ds.display());
                 } else if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::fs::create_dir_all("data");
+                    let log_path = PathBuf::from("data/soup_train.log");
+                    let log_out = std::fs::File::create(&log_path).ok();
+                    let log_err = log_out.as_ref().and_then(|f| f.try_clone().ok());
                     let out_f16 = self.models_dir.join(format!("{}-soup-F16.gguf", clean_model));
                     let out_q4 = self.models_dir.join(format!("{}-soup-Q4_K_M.gguf", clean_model));
-                    let spawned = std::process::Command::new(exe)
-                        .args([
-                            "soup", "train",
-                            "--base", &base_path.to_string_lossy(),
-                            "--data", &self.soup_dataset_path,
-                            "--out", &out_f16.to_string_lossy(),
-                            "--q4", &out_q4.to_string_lossy(),
-                        ])
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
-                    match spawned {
+                    let mut cmd = std::process::Command::new(exe);
+                    cmd.args([
+                        "soup", "train",
+                        "--base", &base_path.to_string_lossy(),
+                        "--data", &self.soup_dataset_path,
+                        "--out", &out_f16.to_string_lossy(),
+                        "--q4", &out_q4.to_string_lossy(),
+                        "--targets", &targets_path.to_string_lossy(),
+                    ]);
+                    if let Some(o) = log_out {
+                        cmd.stdout(std::process::Stdio::from(o));
+                    }
+                    if let Some(e) = log_err {
+                        cmd.stderr(std::process::Stdio::from(e));
+                    }
+                    match cmd.spawn() {
                         Ok(child) => {
                             self.soup_log = format!(
-                                "[RUNNING pid={}] Real Soup F16 training launched -> {} (targets saved: {})",
+                                "[RUNNING pid={}] Live log: {} (targets: {})",
                                 child.id(),
-                                out_f16.display(),
+                                log_path.display(),
                                 targets_path.display()
                             );
                             self.toast = Some((
@@ -1543,6 +1557,13 @@ impl TuiApp {
                         Err(e) => {
                             self.soup_log = format!("[ERROR] Failed to spawn cynapse soup train: {}", e);
                         }
+                    }
+                }
+            }
+            if self.modal == ActiveModal::SoupProfiler && self.anim_tick % 30 == 0 {
+                if let Ok(raw) = std::fs::read_to_string("data/soup_train.log") {
+                    if let Some(last) = raw.lines().rev().find(|l| !l.trim().is_empty()) {
+                        self.soup_log = crate::harness_ui::truncate_chars(last.trim(), 90);
                     }
                 }
             }

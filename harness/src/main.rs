@@ -95,6 +95,9 @@ enum Commands {
         /// Surgical rank-1 learning scale (default: 0.025)
         #[arg(long, default_value_t = 0.025)]
         scale: f32,
+        /// Optional Weak-Weight Heatmap target manifest JSON (from /soup auto-collector)
+        #[arg(long)]
+        targets: Option<PathBuf>,
     },
     /// Songe-style offline self-learning: Quick Dream (persona rules), Deep Dream (gated F16 surgery), or Undo
     Dream {
@@ -132,7 +135,8 @@ fn resolve_models_dir() -> PathBuf {
     }
     if let Some(home) = dirs::home_dir() {
         let user_models = home.join(".cynapse").join("models");
-        if user_models.is_dir() {
+        if user_models.is_dir() || std::env::var("APPIMAGE").is_ok() {
+            let _ = std::fs::create_dir_all(&user_models);
             return user_models;
         }
     }
@@ -470,7 +474,7 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Some(Commands::Soup { action, base, data, dpo, out, q4, cvec, epochs, scale }) => {
+        Some(Commands::Soup { action, base, data, dpo, out, q4, cvec, epochs, scale, targets }) => {
             match action.as_str() {
                 "synth" => {
                     let count = cynapse_engine::neuron_surgery::synth_cynapse_dataset(&data, 88)?;
@@ -486,6 +490,11 @@ async fn main() -> Result<()> {
                     println!("SFT Dataset    : {}", data.display());
                     if let Some(ref d) = dpo {
                         println!("DPO Dataset    : {}", d.display());
+                    }
+                    if let Some(ref tp) = targets {
+                        if let Some(scan) = cynapse_core::weight_heatmap::HeatmapScan::load_targets(tp) {
+                            println!("Heatmap Targets: {} ({})", tp.display(), scan.summary_line());
+                        }
                     }
                     println!("Output F16     : {}", out_f16.display());
                     println!("Epochs / Scale : {} epochs | scale={:.4}", epochs, scale);

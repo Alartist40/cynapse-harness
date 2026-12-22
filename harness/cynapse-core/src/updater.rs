@@ -178,8 +178,40 @@ impl UpdateInfo {
     }
 }
 
-/// Checks remote git repository for updates without modifying local working directory.
+/// Checks remote git repository (or GitHub Releases API for AppImage users) for updates.
 pub fn check_for_updates(repo_dir: &Path) -> Result<Option<UpdateInfo>> {
+    if current_appimage_path().is_some() {
+        let out = Command::new("curl")
+            .args([
+                "-sS",
+                "--max-time",
+                "4",
+                "https://api.github.com/repos/Alartist40/cynapse-harness/releases/latest",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+                    if let Some(tag) = v["tag_name"].as_str() {
+                        let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+                        let has_update = tag != current;
+                        return Ok(Some(UpdateInfo {
+                            current_commit: current,
+                            remote_commit: tag.to_string(),
+                            branch: "release".into(),
+                            remote_url: DEFAULT_REPO_URL.into(),
+                            has_update,
+                            engine_update: None,
+                        }));
+                    }
+                }
+            }
+        }
+        return Ok(None);
+    }
+
     // 1. Get current branch
     let branch_out = Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
