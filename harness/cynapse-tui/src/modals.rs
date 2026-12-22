@@ -40,7 +40,7 @@ impl TuiApp {
                 ];
 
                 let modal = Paragraph::new(help_text)
-                    .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title(" Help & Documentation ").border_style(t.active_border_style()));
+                    .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title(" Help & Documentation ").border_style(t.active_border_style()).style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))));
                 f.render_widget(modal, area);
             }
             ActiveModal::Doctor => {
@@ -106,7 +106,7 @@ impl TuiApp {
                 ]));
 
                 let modal = Paragraph::new(lines)
-                    .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title(" Cynapse Self-Healing Doctor ").border_style(t.active_border_style()));
+                    .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title(" Cynapse Self-Healing Doctor ").border_style(t.active_border_style()).style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))));
                 f.render_widget(modal, area);
             }
             ActiveModal::SecurityForensics => {
@@ -1091,7 +1091,7 @@ impl TuiApp {
 
                 let modal = Paragraph::new(lines)
                     .wrap(Wrap { trim: false })
-                    .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title(" Synapse Extension Hub ").border_style(t.active_border_style()));
+                    .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title(" Synapse Extension Hub ").border_style(t.active_border_style()).style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))));
                 f.render_widget(modal, area);
             }
             ActiveModal::MemoryGraph => {
@@ -1125,8 +1125,9 @@ impl TuiApp {
                     Block::default()
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
-                        .title(format!(" Interactive Model Selector (Active: {}) - Up/Down/Enter ", self.active_model_name))
-                        .border_style(t.active_border_style()),
+                        .title(format!(" Model Selector (Active: {}) — ↑↓/Enter ", self.active_model_name))
+                        .border_style(t.active_border_style())
+                        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))),
                 );
                 f.render_widget(list, area);
             }
@@ -1176,8 +1177,9 @@ impl TuiApp {
                     Block::default()
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
-                        .title(" Saved Sessions (Enter: open │ 'r': rename │ 'd': delete │ Esc: close) ")
-                        .border_style(t.active_border_style()),
+                        .title(" Saved Sessions (Enter open · r rename · d delete · Esc close) ")
+                        .border_style(t.active_border_style())
+                        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))),
                 );
                 f.render_widget(list, area);
             }
@@ -1205,7 +1207,8 @@ impl TuiApp {
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
                         .title(" Rename Session ")
-                        .border_style(t.active_border_style()),
+                        .border_style(t.active_border_style())
+                        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))),
                 );
                 f.render_widget(widget, area);
             }
@@ -1223,7 +1226,7 @@ impl TuiApp {
                     let style = if is_cursor {
                         t.highlight_item()
                     } else {
-                        Style::default().fg(Color::White)
+                        Style::default().fg(Color::Rgb(235, 240, 250)).bg(t.modal_bg())
                     };
                     let line = Line::from(vec![
                         Span::styled(prefix, style),
@@ -1237,8 +1240,9 @@ impl TuiApp {
                     Block::default()
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
-                        .title(" Visual Theme Switcher (Up/Down: preview │ Enter: apply │ Esc: cancel) ")
-                        .border_style(t.active_border_style()),
+                        .title(" Theme Switcher (↑↓ preview · Enter apply · Esc close) ")
+                        .border_style(t.active_border_style())
+                        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))),
                 );
                 f.render_widget(list, area);
             }
@@ -1289,8 +1293,9 @@ impl TuiApp {
                     Block::default()
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
-                        .title(" [ Command Palette (Up/Down: select │ Enter: execute │ Esc: close) ] ")
-                        .border_style(t.active_border_style()),
+                        .title(" Command Palette (↑↓ select · Enter run · Esc close) ")
+                        .border_style(t.active_border_style())
+                        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))),
                 );
                 f.render_widget(list, area);
             }
@@ -1338,8 +1343,9 @@ impl TuiApp {
                     Block::default()
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
-                        .title(format!(" Dendrite Memory Inspector ({} Nodes) — Up/Down: Select | p: Pin/Unpin | d: Delete | Esc: Close ", nodes.len()))
-                        .border_style(t.active_border_style()),
+                        .title(format!(" Dendrite Inspector ({} Nodes) — ↑↓ · p Pin · d Del · Esc ", nodes.len()))
+                        .border_style(t.active_border_style())
+                        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))),
                 );
                 f.render_widget(list, area);
             }
@@ -1526,7 +1532,8 @@ impl TuiApp {
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .title(" System Persona Manager ")
-                    .border_style(t.active_border_style());
+                    .border_style(t.active_border_style())
+                    .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250)));
 
                 let inner_area = outer_block.inner(area);
                 f.render_widget(outer_block, area);
@@ -1695,7 +1702,8 @@ impl TuiApp {
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .title(" Subagent Bot Profiles (~/.cynapse/bots/) ")
-                    .border_style(t.active_border_style());
+                    .border_style(t.active_border_style())
+                    .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250)));
 
                 let inner_area = outer_block.inner(area);
                 f.render_widget(outer_block, area);
@@ -2007,7 +2015,8 @@ impl TuiApp {
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
                         .title(" ◖ Cynapse In-Process System Updater ◗ ")
-                        .border_style(t.active_border_style()),
+                        .border_style(t.active_border_style())
+                        .style(Style::default().bg(t.modal_bg()).fg(Color::Rgb(235, 240, 250))),
                 );
                 f.render_widget(modal, area);
             }

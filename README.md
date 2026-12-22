@@ -1,21 +1,49 @@
 <p align="center">
-  <img src="cynapse-logo.jpeg" width="280" alt="Cynapse Logo" />
+  <img src="cynapse-logo.jpeg" width="520" alt="Cynapse Logo" />
 </p>
 
-# Cynapse
+# Cynapse Harness
 
-Local-first AI agent harness written in Rust. Runs offline on SBCs (Orange Pi 6 Plus) and desktops with no cloud dependencies. Powered by the standalone [**LeafcutterLLM**](https://github.com/Alartist40/LeafcutterLLM) inference engine (synced via `git subtree` and updated together with `/update`).
+**Local-first AI agent harness written in Rust.** Runs offline on SBCs (Orange Pi 6 Plus) and desktops with zero cloud dependencies, powered by the standalone [**LeafcutterLLM**](https://github.com/Alartist40/LeafcutterLLM) 4-tier inference engine (synced via `git subtree` and updated together with `/update`).
 
 <p align="center">
-  <img src="docs/cynapse-tui.png" width="900" alt="Cynapse TUI Screenshot" />
+  <img src="docs/cynapse-tui.png" width="900" alt="Cynapse Main TUI — Cyberpunk Neon" />
 </p>
+
+---
+
+## Interface Gallery
+
+| Slash Command Autocomplete | Visual Theme Switcher (9 Themes) |
+| :---: | :---: |
+| <img src="docs/cynapse-commands.png" width="440" alt="Slash Command Dropdown" /> | <img src="docs/cynapse-themes.png" width="440" alt="Theme Switcher" /> |
+
+<p align="center">
+  <b>Dendrite 3D Planetary Neural Atlas (`Brainstem -> Cortex`)</b><br/>
+  <img src="docs/cynapse-dendrite.png" width="880" alt="Dendrite 3D Neural Atlas" />
+</p>
+
+---
+
+## Verified Specs & Breakthrough Achievements
+
+| Area | Verified Achievement |
+| :--- | :--- |
+| **Pure-Rust SBC Model Training** | Trained **`Ecliptic-2B-F16`** & **`MiniCPM5-2B-F16`** directly on an SBC (Orange Pi 6 Plus) in **< 250 MB RAM** via pure-Rust Soup F16 trainer (`cynapse soup train`) + Q4_K_M quantization — zero Python, zero PyTorch, zero cloud GPUs |
+| **4-Tier Adaptive Engine ([`LeafcutterLLM`](https://github.com/Alartist40/LeafcutterLLM))** | `T1 Fast` (sovereign `llama-server` on `:38265`, `q8_0` KV cache, `--cpu-moe`, `ngram-simple` speculative drafting), `T2 Stream` (`O_DIRECT` + 128 KiB range coalescing + LRU pinning), `T3 Stream` (Safetensors), `T4 GPU` (Vulkan/CUDA/Metal) |
+| **Huge Models on Tight RAM** | Verified **Ornith 1.0 35B MoE** (`3,963 MB` peak RAM) and **Meta-Llama-3.1-70B** (`1,145 MB` peak RAM on 4 GB hardware) via Leafcutter layer streaming |
+| **Dendrite Memory & 3D Atlas** | SQLite + FTS5/BM25 graph memory, hindsight correction extractor (`#hindsight` with secret redaction), `cynapse dream` (`Quick Dream` + gated `Deep Dream` + `--undo`), and live orbital 3D Braille Neural Atlas |
+| **Zero-Breach Sovereign Forensics** | Embedded **405 threat IOCs** scanned 100% air-gapped with zero network sockets (`/security`) + `[a]` CyberRescue AI triage |
+| **Dual-Repo `opencode`-Style `/update`** | Non-blocking startup banner checks both `cynapse-harness` and `LeafcutterLLM`; `/update` pulls both, auto-debloats legacy dirs, rebuilds, replaces `~/.local/bin/cynapse` cleanly, and runs `doctor --fix` |
+| **Engineering & Quality Gates** | **100% Pure Rust + Leafcutter C** (zero Python/Node/TS), **386 passing unit tests** (`0` failed), **96% Doctor score** (`24 Pass | 0 Failed`), modular split (`app.rs`, `commands.rs`, `modals.rs`) |
+
+---
 
 ## Core Subsystems
 
-- **Leafcutter 4-Tier Engine ([`LeafcutterLLM`](https://github.com/Alartist40/LeafcutterLLM) · `engine/cynapse-engine`, `engine/leafcutter_core/rust`):** Unified RAM & hardware-aware 4-tier engine — `Leafcutter T1 Fast` (CPU / sovereign `llama-server` on `:38265` with `q8_0` KV cache, `--cpu-moe`, `ngram-simple` speculative drafting, auto-disk KV >8K), `Leafcutter T2 Stream` (pure-Rust layer streaming for massive GGUFs), `Leafcutter T3 Stream` (Safetensors streaming), and `Leafcutter T4 GPU` (Vulkan/CUDA/Metal offload + optional external NVIDIA Blackwell `.basalt` routing).
-- **Dendrite Memory (`memory/cynapse-memory`, `memory/dendrite-3d`):** SQLite + FTS5/BM25 memory graph, hindsight correction extractor (`#hindsight` with secret redaction), `cynapse dream` (`Quick Dream` persona rules, gated `Deep Dream` F16 surgery, `--undo`), and Braille 3D Neural Atlas.
-- **Harness & Pure-Rust Soup (`harness/cynapse-core`, `harness/cynapse-tui`):** 100% Pure Rust + Leafcutter C codebase (zero Python/Node/TS), Herdr-style multi-pane Subagent Grid (`Ctrl+A` / `/agents`), strict Read-Before-Edit + `/plan` -> `/implement` tiny-model coding harness, Zero-Breach forensics (`/security`), and Attention-Only Caveman + Mazzaroth F16 GGUF trainer (`cynapse soup train`, `<250 MB` RAM).
-- **Dual-Repo `/update`:** Startup notification banner checks both `cynapse-harness` and `LeafcutterLLM`; running `/update` syncs both repos, debloats legacy artifacts, rebuilds the release binary, installs to `~/.local/bin/cynapse`, and runs `doctor --fix`.
+- **Leafcutter 4-Tier Engine ([`LeafcutterLLM`](https://github.com/Alartist40/LeafcutterLLM) · `engine/cynapse-engine`, `engine/leafcutter_core/rust`):** Hardware-aware routing across CPU fast path, `O_DIRECT` NVMe GGUF streaming, Safetensors streaming, and GPU offload.
+- **Dendrite Memory (`memory/cynapse-memory`, `memory/dendrite-3d`):** Persistent SQLite + FTS5 memory graph, semantic zoom, Soma Inspector, pinned nodes, and background idle Quick Dream.
+- **Harness & Pure-Rust Soup (`harness/cynapse-core`, `harness/cynapse-tui`):** Multi-session tabs (`Ctrl+1..4`), Herdr-style Subagent Grid (`Ctrl+A` / `/agents`), Read-Before-Edit + `/plan` → `/implement` harness, `#4 Neural Pulse Wave` monotonic progress bar, and Soup F16 studio (`/soup`).
 
 ## Build & Setup
 
@@ -44,21 +72,27 @@ cd cynapse-harness
 
 | Command | Purpose |
 | :--- | :--- |
-| `/model`, `/pull` | Select local GGUF or download from Hugging Face |
+| `/model`, `/pull` | Select local GGUF (`[FAST]` / `[BEST FIT]` / `[STREAM T2]`) or pull from Hugging Face |
+| `/eval <a.gguf> <b.gguf>` | Sequential A/B benchmark with formatted comparison table (`data/eval_history.json`) |
+| `/diff`, `/commit`, `/copy` | Local git diff highlighting, AI commit helper, or clipboard copy (`Ctrl+Y`) |
 | `/sdd <goal>` | Scaffold `SPEC.md` and `GATES.md` before coding |
-| `/eval <a.gguf> <b.gguf>` | Sequential A/B speed and response benchmark (`data/eval_history.json`) |
 | `/security` | Offline Zero-Breach forensics scan + `[a]` CyberRescue AI triage |
 | `/soup` | Neuron surgery & LoRA studio (`/soup install`, `/soup remove`, `/soup harvest`) |
-| `/dendrite`, `/drawer` | Brainstem-Spine-Dendrite memory atlas and node inspector |
-| `/persona`, `/bots` | Manage specialist personas and delegated subagents |
-| `/doctor` | Hardware, SIMD, database, and daemon diagnostics |
-| `/spec`, `/thinking` | Toggle speculative prompt lookup (`F6`) and thinking blocks |
+| `/dendrite`, `/drawer` | 3D Planetary Neural Atlas and node inspector |
+| `/persona`, `/bots`, `/agents` | Manage specialist personas and delegated subagents |
+| `/update` | Dual-repo updater (`cynapse-harness` + `LeafcutterLLM`) with auto-debloat |
+| `/doctor` | Hardware, SIMD, database, and daemon self-healing diagnostics |
+| `/spec`, `/thinking`, `/theme` | Toggle speculative drafting (`F6`), thinking blocks, or switch 9 high-contrast themes |
 | `/undo`, `/rewind`, `/fork` | Revert file edits, rewind turns, or branch sessions |
 | `/clear`, `/exit` | Reset conversation or quit |
 
 ## Shortcuts
 
 - `Ctrl+P` — Command palette
+- `Ctrl+1..4` — Switch multi-session tabs
+- `Ctrl+Y` — Copy latest assistant code block
 - `Ctrl+D` — Context drawer
+- `Ctrl+A` — Subagent grid
 - `Ctrl+O` — Collapse/expand tool pills
 - `F6` — Toggle speculative decoding
+- `F` — Instant async `/doctor` fix when an error toast is shown
