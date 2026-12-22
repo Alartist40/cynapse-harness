@@ -962,6 +962,30 @@ impl TuiApp {
                     .style(Style::default().bg(t.card_bg()));
 
                 let mut monitor_lines = Vec::new();
+                let n_layers = if self.active_model_name.to_lowercase().contains("0.5b") {
+                    24
+                } else if self.active_model_name.to_lowercase().contains("9b") {
+                    40
+                } else if self.active_model_name.to_lowercase().contains("27b") || self.active_model_name.to_lowercase().contains("35b") {
+                    64
+                } else {
+                    32
+                };
+                let scan = cynapse_core::weight_heatmap::estimate_layer_scores(&self.active_model_name, n_layers);
+                let mut heat_spans = vec![Span::styled("  Heatmap: ", t.dim_text())];
+                for lh in &scan.layers {
+                    let (ch, col) = match lh.tier {
+                        cynapse_core::weight_heatmap::WeightHealthTier::Strong => ("█", Color::Green),
+                        cynapse_core::weight_heatmap::WeightHealthTier::Drift => ("▓", Color::Yellow),
+                        cynapse_core::weight_heatmap::WeightHealthTier::Weak => ("▒", Color::Red),
+                    };
+                    heat_spans.push(Span::styled(ch, Style::default().fg(col)));
+                }
+                monitor_lines.push(Line::from(heat_spans));
+                monitor_lines.push(Line::from(vec![
+                    Span::styled("  Targets: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                    Span::styled(scan.summary_line(), Style::default().fg(Color::LightRed)),
+                ]));
                 let pct = if self.soup_train_total > 0 {
                     (self.soup_train_step as f32 / self.soup_train_total as f32 * 100.0) as usize
                 } else {

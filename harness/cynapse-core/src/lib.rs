@@ -32,6 +32,7 @@ pub mod subagent;
 pub mod synapse;
 pub mod undo;
 pub mod updater;
+pub mod weight_heatmap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
