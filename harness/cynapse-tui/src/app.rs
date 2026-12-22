@@ -4146,7 +4146,7 @@ fn render_inline_markdown(text: &str, base: Style) -> Vec<Span<'static>> {
             } else if self.last_tok_per_sec > 0.0 {
                 format!("{} Perf: {:.1} t/s {}{}", spark, self.last_tok_per_sec, eq, dendrite_pill)
             } else {
-                format!("{} Perf: idle {}{}", spark, eq, dendrite_pill)
+                format!("{} Perf: idle{}", spark, dendrite_pill)
             },
             if self.is_generating {
                 Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD)
@@ -4179,7 +4179,7 @@ fn render_inline_markdown(text: &str, base: Style) -> Vec<Span<'static>> {
                     Span::styled(" ◖", Style::default().fg(Color::Cyan)),
                     Span::styled("CYNAPSE", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                     Span::styled("◗ ", Style::default().fg(Color::Cyan)),
-                    Span::styled("v0.1.0", t.dim_text()),
+                    Span::styled(concat!("v", env!("CARGO_PKG_VERSION")), t.dim_text()),
                     Span::styled(" │ ", t.dim_text()),
                     Span::styled(&self.active_model_name, t.active_model()),
                     Span::styled(" │ ", t.dim_text()),
@@ -4201,7 +4201,7 @@ fn render_inline_markdown(text: &str, base: Style) -> Vec<Span<'static>> {
                 Span::styled(" ◖", Style::default().fg(Color::Cyan)),
                 Span::styled("CYNAPSE", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                 Span::styled("◗ ", Style::default().fg(Color::Cyan)),
-                Span::styled("v0.1.0", t.dim_text()),
+                Span::styled(concat!("v", env!("CARGO_PKG_VERSION")), t.dim_text()),
                 Span::styled("  │  ", t.dim_text()),
                 Span::styled("Model: ", t.dim_text()),
                 Span::styled(&self.active_model_name, t.active_model()),
@@ -4367,7 +4367,7 @@ fn render_inline_markdown(text: &str, base: Style) -> Vec<Span<'static>> {
         }
 
         // 2B. RIGHT CHAT HISTORY VIEWPORT (Jcode-style Synapse Neural Logo & Transcript)
-        let mut chat_lines = Vec::new();
+        let mut chat_lines = Vec::with_capacity(self.messages.len().saturating_mul(4).max(32));
         let show_welcome = self.messages.is_empty();
 
         // Render Centered Synapse Neural Logo when starting / clear state

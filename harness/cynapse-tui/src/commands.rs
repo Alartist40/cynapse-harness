@@ -24,28 +24,16 @@ impl TuiApp {
             if let Some(th) = all.iter().find(|t| t.name().to_lowercase().contains(&name_query)) {
                 self.theme = *th;
                 crate::theme::save_theme(self.theme);
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: format!("Switched visual theme to: {}", self.theme.name()),
-                    thinking: None,
-                });
+                self.push_system_msg(format!("Switched visual theme to: {}", self.theme.name()));
             } else {
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: format!("Unknown theme '{}'. Type /theme to select from interactive dropdown.", name_query),
-                    thinking: None,
-                });
+                self.push_system_msg(format!("Unknown theme '{}'. Type /theme to select from interactive dropdown.", name_query));
             }
             return true;
         }
 
         if trimmed == "/thinking" {
             self.show_thinking = !self.show_thinking;
-            self.messages.push(ChatMessage {
-                role: "system".into(),
-                content: format!("Model reasoning/thinking blocks are now: {}", if self.show_thinking { "Expanded (Visible)" } else { "Collapsed (Hidden)" }),
-                thinking: None,
-            });
+            self.push_system_msg(format!("Model reasoning/thinking blocks are now: {}", if self.show_thinking { "Expanded (Visible)" } else { "Collapsed (Hidden)" }));
             return true;
         }
 
@@ -61,20 +49,12 @@ impl TuiApp {
             };
             if let Some(e) = effort {
                 cynapse_engine::set_reasoning_effort(e);
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: format!("[Effort] Reasoning effort set to: {}", e.label()),
-                    thinking: None,
-                });
+                self.push_system_msg(format!("[Effort] Reasoning effort set to: {}", e.label()));
             } else {
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: format!(
+                self.push_system_msg(format!(
                         "[Effort] Current: {}. Usage: /effort <none|low|med|high|auto>",
                         cynapse_engine::reasoning_effort().label()
-                    ),
-                    thinking: None,
-                });
+                    ));
             }
             return true;
         }
@@ -92,11 +72,7 @@ impl TuiApp {
             } else {
                 String::new()
             };
-            self.messages.push(ChatMessage {
-                role: "system".into(),
-                content: format!("Speculative Prompt Lookup Decoding is now: {}{}", status_str, acc_str),
-                thinking: None,
-            });
+            self.push_system_msg(format!("Speculative Prompt Lookup Decoding is now: {}{}", status_str, acc_str));
             return true;
         }
 
@@ -123,11 +99,7 @@ impl TuiApp {
                 let ann_tx = self.subagent_tx.clone();
                 let a_name = args[0].to_string();
                 let b_name = args[1].to_string();
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: format!("[Eval] Running sequential A/B benchmark: `{}` -> `{}` (saving to `data/eval_history.json`)...", a_name, b_name),
-                    thinking: None,
-                });
+                self.push_system_msg(format!("[Eval] Running sequential A/B benchmark: `{}` -> `{}` (saving to `data/eval_history.json`)...", a_name, b_name));
                 std::thread::spawn(move || {
                     let res = cynapse_core::eval::run_sequential_eval(&cli, &m_a, &m_b, &hist, 128);
                     let summary = match res {
@@ -167,18 +139,10 @@ impl TuiApp {
                         gates_p.display()
                     );
                     self.input_cursor = self.input.len();
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!("[SDD] Scaffolded {} and {}. Press Enter to start spec-driven implementation.", spec_p.display(), gates_p.display()),
-                        thinking: None,
-                    });
+                    self.push_system_msg(format!("[SDD] Scaffolded {} and {}. Press Enter to start spec-driven implementation.", spec_p.display(), gates_p.display()));
                 }
                 Err(e) => {
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!("[SDD] Failed to scaffold spec: {}", e),
-                        thinking: None,
-                    });
+                    self.push_system_msg(format!("[SDD] Failed to scaffold spec: {}", e));
                 }
             }
             return true;
@@ -191,11 +155,7 @@ impl TuiApp {
                 unload_model(&endpoint, &model_name).await;
             });
 
-            self.messages.push(ChatMessage {
-                role: "system".into(),
-                content: format!("✓ Unloaded model '{}' from RAM. System memory freed.", self.active_model_name),
-                thinking: None,
-            });
+            self.push_system_msg(format!("✓ Unloaded model '{}' from RAM. System memory freed.", self.active_model_name));
             return true;
         }
 
@@ -232,11 +192,7 @@ impl TuiApp {
                 }
             }
             self.save_current_session();
-            self.messages.push(ChatMessage {
-                role: "system".into(),
-                content: format!("Rewound {} turn(s). Active conversation rolled back.", rewound_turns),
-                thinking: None,
-            });
+            self.push_system_msg(format!("Rewound {} turn(s). Active conversation rolled back.", rewound_turns));
             return true;
         }
 
@@ -252,11 +208,7 @@ impl TuiApp {
             self.session_id = fork_name.clone();
             self.session_created_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
             self.save_current_session();
-            self.messages.push(ChatMessage {
-                role: "system".into(),
-                content: format!("Branched session '{}' -> new fork '{}'. Active session switched.", old_id, fork_name),
-                thinking: None,
-            });
+            self.push_system_msg(format!("Branched session '{}' -> new fork '{}'. Active session switched.", old_id, fork_name));
             return true;
         }
 
@@ -328,18 +280,10 @@ impl TuiApp {
                     Ok(added) => {
                         self.invalidate_zone_a_prefix();
                         self.dendrite_flash = Some((format!("⚡ Quick Dream +{}", added), std::time::Instant::now()));
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("✓ Songe Quick Dream distilled {} #hindsight lessons into {}.", added, rules_path.display()),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("✓ Songe Quick Dream distilled {} #hindsight lessons into {}.", added, rules_path.display()));
                     }
                     Err(e) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("⚠️ Quick Dream failed: {}", e),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("⚠️ Quick Dream failed: {}", e));
                     }
                 }
             }
@@ -375,11 +319,7 @@ impl TuiApp {
                     }
                 }
             } else {
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: "🎙️ `/mic` [Coming Soon] — offline voice input (`arecord` + `whisper-cli`) is planned for a future release.".into(),
-                    thinking: None,
-                });
+                self.push_system_msg("🎙️ `/mic` [Coming Soon] — offline voice input (`arecord` + `whisper-cli`) is planned for a future release.");
             }
             return true;
         }
@@ -436,11 +376,7 @@ impl TuiApp {
             let model_path = self.models_dir.join(&model_name);
             let cli = cynapse_core::eval::resolve_llama_cli();
             let out_jsonl = PathBuf::from("data/glia_failures.jsonl");
-            self.messages.push(ChatMessage {
-                role: "system".into(),
-                content: format!("[Soup Harvest] Grading {} on universal cyber suite and harvesting weak points to {}...", model_name, out_jsonl.display()),
-                thinking: None,
-            });
+            self.push_system_msg(format!("[Soup Harvest] Grading {} on universal cyber suite and harvesting weak points to {}...", model_name, out_jsonl.display()));
             std::thread::spawn(move || {
                 if let Ok(summary) = cynapse_core::cyber_eval::evaluate_cyber_suite(&cli, &model_path, None, 220) {
                     let _ = cynapse_core::harvest::harvest_failures(&summary, &out_jsonl, 0.75);
@@ -450,11 +386,7 @@ impl TuiApp {
         }
 
         if trimmed == "/soup install" || trimmed == "/soup remove" {
-            self.messages.push(ChatMessage {
-                role: "system".into(),
-                content: "[Soup] Pure-Rust F16 GGUF layer-streaming trainer & neuron surgery engine is compiled natively into Cynapse (zero Python/venv dependencies required).".into(),
-                thinking: None,
-            });
+            self.push_system_msg("[Soup] Pure-Rust F16 GGUF layer-streaming trainer & neuron surgery engine is compiled natively into Cynapse (zero Python/venv dependencies required).");
             return true;
         }
 
@@ -487,43 +419,23 @@ impl TuiApp {
                 let passkey = parts[2..].join(" ");
                 match cynapse_core::backup::EncryptedBackup::restore_backup(&backup_path, &db_path, &passkey) {
                     Ok(()) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("Memory database restored successfully from AES-256-GCM vault: {:?}", backup_path),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("Memory database restored successfully from AES-256-GCM vault: {:?}", backup_path));
                     }
                     Err(e) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("Backup restore failed: {}", e),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("Backup restore failed: {}", e));
                     }
                 }
             } else {
                 let passkey = if parts.len() >= 2 { parts[1..].join(" ") } else { "cynapse_vault_default".to_string() };
                 if !db_path.exists() {
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!("Database file does not exist to back up: {:?}", db_path),
-                        thinking: None,
-                    });
+                    self.push_system_msg(format!("Database file does not exist to back up: {:?}", db_path));
                 } else {
                     match cynapse_core::backup::EncryptedBackup::create_backup(&db_path, &backup_path, &passkey) {
                         Ok(bytes) => {
-                            self.messages.push(ChatMessage {
-                                role: "system".into(),
-                                content: format!("AES-256-GCM Encrypted Backup created ({} bytes) at: {:?}", bytes, backup_path),
-                                thinking: None,
-                            });
+                            self.push_system_msg(format!("AES-256-GCM Encrypted Backup created ({} bytes) at: {:?}", bytes, backup_path));
                         }
                         Err(e) => {
-                            self.messages.push(ChatMessage {
-                                role: "system".into(),
-                                content: format!("Backup creation failed: {}", e),
-                                thinking: None,
-                            });
+                            self.push_system_msg(format!("Backup creation failed: {}", e));
                         }
                     }
                 }
@@ -543,11 +455,7 @@ impl TuiApp {
                 self.active_model_name = arg.to_string();
                 self.recompute_tier();
                 self.preload_active_model();
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: format!("Active model updated to: {} [{}]", self.active_model_name, self.active_tier.label()),
-                    thinking: None,
-                });
+                self.push_system_msg(format!("Active model updated to: {} [{}]", self.active_model_name, self.active_tier.label()));
             }
             return true;
         }
@@ -564,41 +472,25 @@ impl TuiApp {
             if target.is_empty() || target == "default" || target == "reset" {
                 self.persona_mgr.set_active_persona(None);
                 self.invalidate_zone_a_prefix();
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: "Persona reset to default Cynapse identity (IDENTITY.md + SOUL.md + USER.md).".into(),
-                    thinking: None,
-                });
+                self.push_system_msg("Persona reset to default Cynapse identity (IDENTITY.md + SOUL.md + USER.md).");
             } else {
                 self.persona_mgr.set_active_persona(Some(target.to_string()));
                 self.invalidate_zone_a_prefix();
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: format!("Active persona loaded: {}.md", target),
-                    thinking: None,
-                });
+                self.push_system_msg(format!("Active persona loaded: {}.md", target));
             }
             return true;
         }
 
         if trimmed == "/persona show" || trimmed == "/persona prompt" {
             let prompt = self.persona_mgr.build_system_prompt();
-            self.messages.push(ChatMessage {
-                role: "system".into(),
-                content: format!("📜 **Active Cynapse Persona System Prompt**:\n```\n{}\n```", prompt),
-                thinking: None,
-            });
+            self.push_system_msg(format!("📜 **Active Cynapse Persona System Prompt**:\n```\n{}\n```", prompt));
             return true;
         }
 
         if trimmed == "/persona default" || trimmed == "/persona reset" {
             self.persona_mgr.set_active_persona(None);
             self.invalidate_zone_a_prefix();
-            self.messages.push(ChatMessage {
-                role: "system".into(),
-                content: "Persona reset to default Cynapse identity.".into(),
-                thinking: None,
-            });
+            self.push_system_msg("Persona reset to default Cynapse identity.");
             return true;
         }
 
@@ -619,11 +511,7 @@ impl TuiApp {
                 if goal.is_empty() { "the current task" } else { goal }
             );
             self.input_cursor = self.input.len();
-            self.messages.push(ChatMessage {
-                role: "system".into(),
-                content: format!("[PLAN] Saved {}. Press Enter to draft plan, then run `/implement` for a clean 4K execution window.", plan_path.display()),
-                thinking: None,
-            });
+            self.push_system_msg(format!("[PLAN] Saved {}. Press Enter to draft plan, then run `/implement` for a clean 4K execution window.", plan_path.display()));
             return true;
         }
 
@@ -635,20 +523,12 @@ impl TuiApp {
                     self.read_receipts = Default::default();
                     self.scroll_offset = 0;
                     let capped: String = plan_text.chars().take(3200).collect();
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!("[IMPLEMENT · Clean Context Reset]\nLoaded {}:\n\n{}", plan_path.display(), capped),
-                        thinking: None,
-                    });
+                    self.push_system_msg(format!("[IMPLEMENT · Clean Context Reset]\nLoaded {}:\n\n{}", plan_path.display(), capped));
                     self.input = "Execute the approved plan above step-by-step. Always call read_file before patch_file, then verify with tests.".into();
                     self.input_cursor = self.input.len();
                 }
                 Err(_) => {
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: "⚠️ No `.cynapse/approved-plan.md` found. Run `/plan <goal>` first.".into(),
-                        thinking: None,
-                    });
+                    self.push_system_msg("⚠️ No `.cynapse/approved-plan.md` found. Run `/plan <goal>` first.");
                 }
             }
             return true;
@@ -672,11 +552,7 @@ impl TuiApp {
             let slug = parts.next().unwrap_or("").trim();
             let task = parts.next().unwrap_or("").trim();
             if slug.is_empty() || task.is_empty() {
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: "⚠️ Usage: `/bots spawn <bot-slug> <task description>`".into(),
-                    thinking: None,
-                });
+                self.push_system_msg("⚠️ Usage: `/bots spawn <bot-slug> <task description>`");
             } else {
                 self.messages.push(ChatMessage {
                     role: "user".into(),
@@ -692,11 +568,7 @@ impl TuiApp {
                     }),
                 };
                 let (out, _ok) = self.execute_tool_and_format(&call);
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: out,
-                    thinking: None,
-                });
+                self.push_system_msg(out);
                 self.save_current_session();
             }
             return true;
@@ -705,11 +577,7 @@ impl TuiApp {
         if trimmed == "/bots status" {
             let tasks = self.subagent_mgr.list_tasks();
             if tasks.is_empty() {
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: "ℹ️ No subagent tasks recorded in current session.".into(),
-                    thinking: None,
-                });
+                self.push_system_msg("ℹ️ No subagent tasks recorded in current session.");
             } else {
                 let mut lines = vec![format!("🤖 **Subagent Tasks ({} total, {} running)**:", tasks.len(), self.subagent_mgr.running_count())];
                 for t in &tasks {
@@ -722,11 +590,7 @@ impl TuiApp {
                     };
                     lines.push(format!("• **#{}** [@{}] — {}: `{}`", t.id, t.bot_slug, status_str, if t.task.len() > 40 { format!("{}...", &t.task[..37]) } else { t.task.clone() }));
                 }
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: lines.join("\n"),
-                    thinking: None,
-                });
+                self.push_system_msg(lines.join("\n"));
             }
             return true;
         }
@@ -742,24 +606,12 @@ impl TuiApp {
                         cynapse_core::subagent::SubagentStatus::Cancelled => "Cancelled".to_string(),
                     };
                     let result_str = t.result.as_deref().unwrap_or("[no output recorded]");
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!("📋 **Task #{} Details**\n- **Bot**: @{}\n- **Status**: {}\n- **Task**: {}\n- **Result**:\n{}", t.id, t.bot_slug, status_str, t.task, result_str),
-                        thinking: None,
-                    });
+                    self.push_system_msg(format!("📋 **Task #{} Details**\n- **Bot**: @{}\n- **Status**: {}\n- **Task**: {}\n- **Result**:\n{}", t.id, t.bot_slug, status_str, t.task, result_str));
                 } else {
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!("❌ Subagent task #{} not found.", id),
-                        thinking: None,
-                    });
+                    self.push_system_msg(format!("❌ Subagent task #{} not found.", id));
                 }
             } else {
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: "⚠️ Usage: `/bots status <id>`".into(),
-                    thinking: None,
-                });
+                self.push_system_msg("⚠️ Usage: `/bots status <id>`");
             }
             return true;
         }
@@ -776,31 +628,15 @@ impl TuiApp {
                         }
                     }
                 }
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: format!("⚠️ Cancelled {} active subagent tasks.", cancelled_count),
-                    thinking: None,
-                });
+                self.push_system_msg(format!("⚠️ Cancelled {} active subagent tasks.", cancelled_count));
             } else if let Ok(id) = target.parse::<usize>() {
                 if self.subagent_mgr.cancel_task(id) {
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!("⚠️ Subagent task #{} cancellation signal sent.", id),
-                        thinking: None,
-                    });
+                    self.push_system_msg(format!("⚠️ Subagent task #{} cancellation signal sent.", id));
                 } else {
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!("❌ Could not cancel task #{}: task not found or already finished.", id),
-                        thinking: None,
-                    });
+                    self.push_system_msg(format!("❌ Could not cancel task #{}: task not found or already finished.", id));
                 }
             } else {
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: "⚠️ Usage: `/bots cancel <id|all>`".into(),
-                    thinking: None,
-                });
+                self.push_system_msg("⚠️ Usage: `/bots cancel <id|all>`");
             }
             return true;
         }
@@ -813,11 +649,7 @@ impl TuiApp {
             let task = parts.next().unwrap_or("").trim();
             if !slug.is_empty() {
                 if task.is_empty() {
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: format!("⚠️ Usage: `@{}` <task description>", slug),
-                        thinking: None,
-                    });
+                    self.push_system_msg(format!("⚠️ Usage: `@{}` <task description>", slug));
                     return true;
                 }
                 self.messages.push(ChatMessage {
@@ -834,11 +666,7 @@ impl TuiApp {
                     }),
                 };
                 let (out, _ok) = self.execute_tool_and_format(&call);
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: out,
-                    thinking: None,
-                });
+                self.push_system_msg(out);
                 self.save_current_session();
                 return true;
             }
@@ -855,18 +683,10 @@ impl TuiApp {
                 let json_data = serde_json::to_string_pretty(&self.messages).unwrap_or_default();
                 match std::fs::write(&file_path, json_data) {
                     Ok(_) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("✓ Conversation exported to JSON: {}", file_path.display()),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("✓ Conversation exported to JSON: {}", file_path.display()));
                     }
                     Err(e) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("❌ Export failed: {}", e),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("❌ Export failed: {}", e));
                     }
                 }
             } else {
@@ -887,18 +707,10 @@ impl TuiApp {
                 }
                 match std::fs::write(&file_path, doc) {
                     Ok(_) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("✓ Conversation exported to Markdown: {}", file_path.display()),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("✓ Conversation exported to Markdown: {}", file_path.display()));
                     }
                     Err(e) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("❌ Export failed: {}", e),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("❌ Export failed: {}", e));
                     }
                 }
             }
@@ -919,11 +731,7 @@ impl TuiApp {
             if subcmd == "list" {
                 let list = reg.list_synapses();
                 if list.is_empty() {
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: "🔌 **Synapse Extensions**: No external tool extensions installed in `~/.cynapse/synapses/`.\n\nInstall extensions using `/synapse install <name>` or drop manifest directories in `~/.cynapse/synapses/`.".into(),
-                        thinking: None,
-                    });
+                    self.push_system_msg("🔌 **Synapse Extensions**: No external tool extensions installed in `~/.cynapse/synapses/`.\n\nInstall extensions using `/synapse install <name>` or drop manifest directories in `~/.cynapse/synapses/`.");
                 } else {
                     let mut lines = vec![format!("🔌 **Installed Synapse Tool Extensions ({} total)**:", list.len())];
                     for syn in list {
@@ -932,61 +740,33 @@ impl TuiApp {
                         lines.push(format!("• **{}** (v{}) — {} [{}]\n  _{}_\n  Tools: {}", syn.name, syn.version, state, syn.title, syn.description, tools_summary));
                     }
                     lines.push("\nCommands: `/synapse enable <name>`, `/synapse disable <name>`, `/synapse reload`".into());
-                    self.messages.push(ChatMessage {
-                        role: "system".into(),
-                        content: lines.join("\n"),
-                        thinking: None,
-                    });
+                    self.push_system_msg(lines.join("\n"));
                 }
             } else if let Some(name) = subcmd.strip_prefix("enable ") {
                 let name = name.trim();
                 match reg.set_enabled(name, true) {
                     Ok(_) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("✓ Synapse extension '{}' enabled. Tools now exposed to agent.", name),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("✓ Synapse extension '{}' enabled. Tools now exposed to agent.", name));
                     }
                     Err(e) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("❌ {}", e),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("❌ {}", e));
                     }
                 }
             } else if let Some(name) = subcmd.strip_prefix("disable ") {
                 let name = name.trim();
                 match reg.set_enabled(name, false) {
                     Ok(_) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("✓ Synapse extension '{}' disabled.", name),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("✓ Synapse extension '{}' disabled.", name));
                     }
                     Err(e) => {
-                        self.messages.push(ChatMessage {
-                            role: "system".into(),
-                            content: format!("❌ {}", e),
-                            thinking: None,
-                        });
+                        self.push_system_msg(format!("❌ {}", e));
                     }
                 }
             } else if subcmd == "reload" {
                 reg.reload();
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: "✓ Synapse registry reloaded from disk.".into(),
-                    thinking: None,
-                });
+                self.push_system_msg("✓ Synapse registry reloaded from disk.");
             } else {
-                self.messages.push(ChatMessage {
-                    role: "system".into(),
-                    content: "⚠️ Usage: `/synapse` (or `/synapse list`), `/synapse enable <name>`, `/synapse disable <name>`, `/synapse reload`".into(),
-                    thinking: None,
-                });
+                self.push_system_msg("⚠️ Usage: `/synapse` (or `/synapse list`), `/synapse enable <name>`, `/synapse disable <name>`, `/synapse reload`");
             }
             return true;
         }
