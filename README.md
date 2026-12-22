@@ -1,12 +1,21 @@
+<p align="center">
+  <img src="cynapse-logo.jpeg" width="280" alt="Cynapse Logo" />
+</p>
+
 # Cynapse
 
-Local-first AI agent harness written in Rust. Runs offline on SBCs (Orange Pi 6 Plus) and desktops with no cloud dependencies.
+Local-first AI agent harness written in Rust. Runs offline on SBCs (Orange Pi 6 Plus) and desktops with no cloud dependencies. Powered by the standalone [**LeafcutterLLM**](https://github.com/Alartist40/LeafcutterLLM) inference engine (synced via `git subtree` and updated together with `/update`).
+
+<p align="center">
+  <img src="docs/cynapse-tui.png" width="900" alt="Cynapse TUI Screenshot" />
+</p>
 
 ## Core Subsystems
 
-- **Leafcutter 4-Tier Engine (`engine/cynapse-engine`, `engine/leafcutter_core/rust`):** Unified RAM & hardware-aware 4-tier engine — `Leafcutter T1 Fast` (CPU / sovereign `llama-server` on `:38265` with `q8_0` KV cache, `--cpu-moe`, `ngram-simple` speculative drafting, auto-disk KV >8K), `Leafcutter T2 Stream` (pure-Rust layer streaming for massive GGUFs), `Leafcutter T3 Stream` (Safetensors streaming), and `Leafcutter T4 GPU` (Vulkan/CUDA/Metal offload + optional external NVIDIA Blackwell `.basalt` routing).
+- **Leafcutter 4-Tier Engine ([`LeafcutterLLM`](https://github.com/Alartist40/LeafcutterLLM) · `engine/cynapse-engine`, `engine/leafcutter_core/rust`):** Unified RAM & hardware-aware 4-tier engine — `Leafcutter T1 Fast` (CPU / sovereign `llama-server` on `:38265` with `q8_0` KV cache, `--cpu-moe`, `ngram-simple` speculative drafting, auto-disk KV >8K), `Leafcutter T2 Stream` (pure-Rust layer streaming for massive GGUFs), `Leafcutter T3 Stream` (Safetensors streaming), and `Leafcutter T4 GPU` (Vulkan/CUDA/Metal offload + optional external NVIDIA Blackwell `.basalt` routing).
 - **Dendrite Memory (`memory/cynapse-memory`, `memory/dendrite-3d`):** SQLite + FTS5/BM25 memory graph, hindsight correction extractor (`#hindsight` with secret redaction), `cynapse dream` (`Quick Dream` persona rules, gated `Deep Dream` F16 surgery, `--undo`), and Braille 3D Neural Atlas.
 - **Harness & Pure-Rust Soup (`harness/cynapse-core`, `harness/cynapse-tui`):** 100% Pure Rust + Leafcutter C codebase (zero Python/Node/TS), Herdr-style multi-pane Subagent Grid (`Ctrl+A` / `/agents`), strict Read-Before-Edit + `/plan` -> `/implement` tiny-model coding harness, Zero-Breach forensics (`/security`), and Attention-Only Caveman + Mazzaroth F16 GGUF trainer (`cynapse soup train`, `<250 MB` RAM).
+- **Dual-Repo `/update`:** Startup notification banner checks both `cynapse-harness` and `LeafcutterLLM`; running `/update` syncs both repos, debloats legacy artifacts, rebuilds the release binary, installs to `~/.local/bin/cynapse`, and runs `doctor --fix`.
 
 ## Build & Setup
 
