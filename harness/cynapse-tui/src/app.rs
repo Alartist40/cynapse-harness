@@ -475,6 +475,7 @@ pub struct TuiApp {
     pub soup_show_benchmark: bool,
     pub soup_show_adapters: bool,
     pub soup_gallery_idx: usize,
+    pub soup_real_scan: Option<cynapse_core::weight_heatmap::HeatmapScan>,
 }
 
 impl TuiApp {
@@ -668,6 +669,7 @@ impl TuiApp {
             soup_show_benchmark: false,
             soup_show_adapters: false,
             soup_gallery_idx: 0,
+            soup_real_scan: None,
         }
     }
 
@@ -1493,27 +1495,27 @@ impl TuiApp {
 
             if self.soup_is_training {
                 self.soup_is_training = false;
-                let base_path = self.models_dir.join(&self.active_model_name);
-                let clean_model = self.active_model_name.trim_end_matches(".gguf");
+                let selected_model = self.selected_soup_model_name();
+                let base_path = self.models_dir.join(&selected_model);
+                let clean_model = selected_model.trim_end_matches(".gguf");
                 let ad_dir = PathBuf::from("models/adapters");
                 let _ = std::fs::create_dir_all(&ad_dir);
                 let targets_path = ad_dir.join(format!("{}-targets.json", clean_model));
-                let n_layers = if self.active_model_name.to_lowercase().contains("0.5b") {
-                    24
-                } else if self.active_model_name.to_lowercase().contains("9b") {
-                    40
-                } else {
-                    32
-                };
-                let scan = cynapse_core::weight_heatmap::estimate_layer_scores(&self.active_model_name, n_layers);
-                let _ = scan.save_targets(&targets_path);
+                if self.soup_real_scan.as_ref().map(|s| s.model_name.as_str()) != Some(selected_model.as_str()) {
+                    self.run_real_soup_scan();
+                }
+                if let Some(ref scan) = self.soup_real_scan {
+                    let _ = scan.save_targets(&targets_path);
+                }
 
+                let epoch_options = [1usize, 3, 5, 10];
+                let epochs_val = epoch_options[self.soup_epochs_idx.min(3)];
                 let ds = PathBuf::from(&self.soup_dataset_path);
-                let is_f16 = self.active_model_name.to_lowercase().contains("f16");
+                let is_f16 = selected_model.to_lowercase().contains("f16");
                 if !is_f16 {
                     self.soup_log = format!(
-                        "[GUARD] Pure-Rust Soup requires an F16 base model (selected: {}). Switch to an *-F16.gguf model first.",
-                        self.active_model_name
+                        "[GUARD] Pure-Rust Soup requires an F16 base model (selected: {}). Cycle [1] Base Model to an *-F16.gguf file.",
+                        selected_model
                     );
                 } else if !base_path.exists() {
                     self.soup_log = format!("[ERROR] Base model not found: {}", base_path.display());
@@ -1526,6 +1528,7 @@ impl TuiApp {
                     let log_err = log_out.as_ref().and_then(|f| f.try_clone().ok());
                     let out_f16 = self.models_dir.join(format!("{}-soup-F16.gguf", clean_model));
                     let out_q4 = self.models_dir.join(format!("{}-soup-Q4_K_M.gguf", clean_model));
+                    let epochs_str = epochs_val.to_string();
                     let mut cmd = std::process::Command::new(exe);
                     cmd.args([
                         "soup", "train",
@@ -1533,8 +1536,11 @@ impl TuiApp {
                         "--data", &self.soup_dataset_path,
                         "--out", &out_f16.to_string_lossy(),
                         "--q4", &out_q4.to_string_lossy(),
-                        "--targets", &targets_path.to_string_lossy(),
+                        "--epochs", &epochs_str,
                     ]);
+                    if self.soup_use_streaming && targets_path.is_file() {
+                        cmd.args(["--targets", &targets_path.to_string_lossy()]);
+                    }
                     if let Some(o) = log_out {
                         cmd.stdout(std::process::Stdio::from(o));
                     }
@@ -1543,14 +1549,15 @@ impl TuiApp {
                     }
                     match cmd.spawn() {
                         Ok(child) => {
+                            let mode_tag = if self.soup_use_streaming { "Targeted Weak Layers" } else { "Full Cram" };
                             self.soup_log = format!(
-                                "[RUNNING pid={}] Live log: {} (targets: {})",
+                                "[RUNNING pid={} · {}] Live log: {}",
                                 child.id(),
-                                log_path.display(),
-                                targets_path.display()
+                                mode_tag,
+                                log_path.display()
                             );
                             self.toast = Some((
-                                format!("🚀 Soup training started (PID {})", child.id()),
+                                format!("🚀 Soup {} started on {} (PID {})", mode_tag, selected_model, child.id()),
                                 std::time::Instant::now(),
                             ));
                         }
@@ -1560,10 +1567,25 @@ impl TuiApp {
                     }
                 }
             }
-            if self.modal == ActiveModal::SoupProfiler && self.anim_tick % 30 == 0 {
+            if self.modal == ActiveModal::SoupProfiler && self.anim_tick % 20 == 0 {
                 if let Ok(raw) = std::fs::read_to_string("data/soup_train.log") {
+                    for l in raw.lines() {
+                        if let Some(rest) = l.strip_prefix("[Step ") {
+                            if let Some((nums, _)) = rest.split_once(']') {
+                                if let Some((a, b)) = nums.split_once('/') {
+                                    if let (Ok(step), Ok(tot)) = (a.parse::<usize>(), b.parse::<usize>()) {
+                                        self.soup_train_step = step;
+                                        self.soup_train_total = tot.max(1);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if let Some(last) = raw.lines().rev().find(|l| !l.trim().is_empty()) {
-                        self.soup_log = crate::harness_ui::truncate_chars(last.trim(), 90);
+                        self.soup_log = crate::harness_ui::truncate_chars(last.trim(), 96);
+                        if last.contains("\"status\":\"SUCCESS\"") {
+                            self.soup_train_step = self.soup_train_total;
+                        }
                     }
                 }
             }
@@ -2091,7 +2113,11 @@ impl TuiApp {
                                         self.galaxy_yaw -= 0.15;
                                     }
                                     ActiveModal::SoupProfiler => match self.soup_field_idx {
-                                        0 => self.soup_model_idx = self.soup_model_idx.saturating_sub(1),
+                                        0 => {
+                                            self.soup_model_idx = self.soup_model_idx.saturating_sub(1);
+                                            self.run_real_soup_scan();
+                                        }
+                                        2 => self.soup_use_streaming = !self.soup_use_streaming,
                                         3 => self.soup_lora_rank_idx = if self.soup_lora_rank_idx > 0 { self.soup_lora_rank_idx - 1 } else { 3 },
                                         4 => self.soup_epochs_idx = if self.soup_epochs_idx > 0 { self.soup_epochs_idx - 1 } else { 3 },
                                         _ => {}
@@ -2107,7 +2133,11 @@ impl TuiApp {
                                         self.galaxy_yaw += 0.15;
                                     }
                                     ActiveModal::SoupProfiler => match self.soup_field_idx {
-                                        0 => self.soup_model_idx += 1,
+                                        0 => {
+                                            self.soup_model_idx += 1;
+                                            self.run_real_soup_scan();
+                                        }
+                                        2 => self.soup_use_streaming = !self.soup_use_streaming,
                                         3 => self.soup_lora_rank_idx = (self.soup_lora_rank_idx + 1) % 4,
                                         4 => self.soup_epochs_idx = (self.soup_epochs_idx + 1) % 4,
                                         _ => {}
@@ -2157,7 +2187,7 @@ impl TuiApp {
                                         if self.palette_selected_idx > 0 {
                                             self.palette_selected_idx -= 1;
                                         } else {
-                                            self.palette_selected_idx = 15;
+                                            self.palette_selected_idx = SLASH_COMMANDS.len().saturating_sub(1);
                                         }
                                     }
                                     _ => {}
@@ -2203,7 +2233,7 @@ impl TuiApp {
                                         }
                                     }
                                     ActiveModal::CommandPalette => {
-                                        self.palette_selected_idx = (self.palette_selected_idx + 1) % 16;
+                                        self.palette_selected_idx = (self.palette_selected_idx + 1) % SLASH_COMMANDS.len().max(1);
                                     }
                                     _ => {}
                                 },
@@ -2255,6 +2285,15 @@ impl TuiApp {
                                     }
                                     _ => {}
                                 },
+                                KeyCode::Char('m') | KeyCode::Char('M') if self.modal == ActiveModal::SoupProfiler => {
+                                    self.soup_use_streaming = !self.soup_use_streaming;
+                                    let mode = if self.soup_use_streaming {
+                                        "Targeted Weak Layers Only (Auto-Collected)"
+                                    } else {
+                                        "Full Model Cram (All Layers)"
+                                    };
+                                    self.soup_log = format!("[SCOPE] Training mode set to: {}", mode);
+                                }
                                 KeyCode::Char('g') | KeyCode::Char('G') => match self.modal {
                                     ActiveModal::SoupProfiler => {
                                         if self.soup_dataset_path.is_empty() || std::path::Path::new(&self.soup_dataset_path).is_dir() {
@@ -2318,12 +2357,18 @@ impl TuiApp {
                                         self.security_probe_active = true;
                                         self.security_probe_tick = 0;
                                     }
+                                    ActiveModal::SoupProfiler => {
+                                        self.run_real_soup_scan();
+                                    }
                                     _ => {}
                                 },
                                 KeyCode::Char(' ') => match self.modal {
                                     ActiveModal::SoupProfiler => {
                                         match self.soup_field_idx {
-                                            0 => self.soup_model_idx += 1,
+                                            0 => {
+                                                self.soup_model_idx += 1;
+                                                self.run_real_soup_scan();
+                                            }
                                             1 => self.soup_dataset_editing = true,
                                             2 => self.soup_use_streaming = !self.soup_use_streaming,
                                             3 => self.soup_lora_rank_idx = (self.soup_lora_rank_idx + 1) % 4,
@@ -2339,9 +2384,9 @@ impl TuiApp {
                 } else if ds_path.is_dir() {
                     self.soup_log = "[ERROR] Target is a directory! Set dataset to data/train.jsonl".to_string();
                 } else {
-                    let ceiling_mb = self.hw_info.ram_total_mb.saturating_sub(1024);
-                    if self.hw_info.ram_used_mb + 1850 > ceiling_mb {
-                        self.soup_log = format!("[RAM GUARD] Memory ceiling exceeded ({}/{} MB used + 1850MB pass). Training paused.", self.hw_info.ram_used_mb, self.hw_info.ram_total_mb);
+                    let ceiling_mb = self.hw_info.ram_total_mb.saturating_sub(512);
+                    if self.hw_info.ram_used_mb + 350 > ceiling_mb {
+                        self.soup_log = format!("[RAM GUARD] Memory ceiling exceeded ({}/{} MB used + 350MB mmap pass). Free ~400 MB first.", self.hw_info.ram_used_mb, self.hw_info.ram_total_mb);
                     } else {
                         self.soup_is_training = true;
                         self.soup_train_step = 0;
@@ -2569,9 +2614,9 @@ impl TuiApp {
                                                 } else if ds_path.is_dir() {
                                                     self.soup_log = "[ERROR] Target is a directory! Set dataset to data/train.jsonl".to_string();
                                                 } else {
-                                                    let ceiling_mb = self.hw_info.ram_total_mb.saturating_sub(1024);
-                                                    if self.hw_info.ram_used_mb + 1850 > ceiling_mb {
-                                                        self.soup_log = format!("[RAM GUARD] Memory ceiling exceeded ({}/{} MB used + 1850MB pass). Training paused.", self.hw_info.ram_used_mb, self.hw_info.ram_total_mb);
+                                                    let ceiling_mb = self.hw_info.ram_total_mb.saturating_sub(512);
+                                                    if self.hw_info.ram_used_mb + 350 > ceiling_mb {
+                                                        self.soup_log = format!("[RAM GUARD] Memory ceiling exceeded ({}/{} MB used + 350MB mmap pass). Free ~400 MB first.", self.hw_info.ram_used_mb, self.hw_info.ram_total_mb);
                                                     } else {
                                                         self.soup_is_training = true;
                                                         self.soup_train_step = 0;
@@ -2641,6 +2686,11 @@ impl TuiApp {
                                         self.modal = ActiveModal::None;
                                     }
                                     ActiveModal::Bots => {
+                                        let bots = self.bot_registry.list();
+                                        if let Some(b) = bots.get(self.selected_bot_idx.min(bots.len().saturating_sub(1))) {
+                                            self.input = format!("@{} ", b.slug);
+                                            self.input_cursor = self.input.len();
+                                        }
                                         self.modal = ActiveModal::None;
                                     }
                                     ActiveModal::SynapseManager => {
@@ -2654,6 +2704,7 @@ impl TuiApp {
                                                 self.modal = ActiveModal::SecurityForensics;
                                             } else if syn.name == "soup" {
                                                 self.modal = ActiveModal::SoupProfiler;
+                                                self.run_real_soup_scan();
                                             } else {
                                                 let current = syn.enabled.unwrap_or(true);
                                                 let _ = reg.set_enabled(&syn.name, !current);
@@ -2661,85 +2712,16 @@ impl TuiApp {
                                         }
                                     }
                                     ActiveModal::CommandPalette => {
-                                        const PALETTE_COMMANDS: &[&str] = &[
-                                            "/help", "/dendrite", "/theme", "/model", "/session", "/doctor", "/security", "/synapse",
-                                            "/soup", "/spec", "/sdd", "/eval", "/rewind", "/fork", "/bots", "/persona", "/undo", "/clear", "/exit"
-                                        ];
-                                        let sel = PALETTE_COMMANDS[self.palette_selected_idx.min(PALETTE_COMMANDS.len() - 1)];
+                                        let sel = SLASH_COMMANDS[self.palette_selected_idx.min(SLASH_COMMANDS.len().saturating_sub(1))].name;
                                         self.modal = ActiveModal::None;
-                                        match sel {
-                                            "/synapse" => {
-                                                let reg = cynapse_core::synapse::SynapseRegistry::global();
-                                                reg.reload();
-                                                self.selected_synapse_idx = 0;
-                                                self.modal = ActiveModal::SynapseManager;
-                                            }
-                                            "/security" => {
-                                                self.trigger_security_scan();
-                                                self.modal = ActiveModal::SecurityForensics;
-                                            }
-                                            "/soup" => {
-                                                self.modal = ActiveModal::SoupProfiler;
-                                            }
-                                            "/spec" => {
-                                                self.speculative_decoding_enabled = !self.speculative_decoding_enabled;
-                                                self.messages.push(ChatMessage {
-                                                    role: "system".into(),
-                                                    content: format!("Speculative Prompt Lookup Decoding is now: {}", if self.speculative_decoding_enabled { "ENABLED (Accelerated n-gram drafting)" } else { "DISABLED" }),
-                                                    thinking: None,
-                                                });
-                                            }
-                                            "/sdd" => {
-                                                self.input = "/sdd ".into();
-                                                self.input_cursor = self.input.len();
-                                            }
-                                            "/eval" => {
-                                                self.input = "/eval ".into();
-                                                self.input_cursor = self.input.len();
-                                            }
-                                            "/help" => self.modal = ActiveModal::Help,
-                                            "/dendrite" => self.modal = ActiveModal::MemoryGraph,
-                                            "/theme" => self.modal = ActiveModal::ThemePicker,
-                                            "/model" => self.modal = ActiveModal::ModelList,
-                                            "/session" => self.modal = ActiveModal::SessionList,
-                                            "/doctor" => {
-                                                let db_path = dirs::home_dir().map(|h| h.join(".cynapse").join("dendrite.db")).unwrap_or_else(|| PathBuf::from("data/dendrite.db"));
-                                                let doctor = cynapse_core::doctor::CynapseDoctor::new(self.models_dir.clone(), db_path, true);
-                                                self.doctor_report = Some(doctor.run_diagnostics());
-                                                self.modal = ActiveModal::Doctor;
-                                            }
-                                            "/rewind" => {
-                                                if self.messages.len() > 1 {
-                                                    self.messages.pop();
-                                                    self.save_current_session();
-                                                }
-                                            }
-                                            "/fork" => {
-                                                let fork_name = format!("fork-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
-                                                self.session_id = fork_name.clone();
-                                                self.save_current_session();
-                                                self.messages.push(ChatMessage {
-                                                    role: "system".into(),
-                                                    content: format!("✦ Forked conversation branch into new session: {}", fork_name),
-                                                    thinking: None,
-                                                });
-                                            }
-                                            "/bots" => self.modal = ActiveModal::Bots,
-                                            "/persona" => self.modal = ActiveModal::PersonaManager,
-                                            "/undo" => {
-                                                if let Ok(msg) = cynapse_core::undo::UndoJournal::undo_latest() {
-                                                    self.messages.push(ChatMessage { role: "system".into(), content: format!("✓ {}", msg), thinking: None });
-                                                }
-                                            }
-                                            "/clear" => {
-                                                self.messages.clear();
-                                                self.messages.push(ChatMessage { role: "system".into(), content: "Conversation cleared.".into(), thinking: None });
-                                            }
-                                            "/exit" => {
-                                                self.save_current_session();
-                                                break;
-                                            }
-                                            _ => {}
+                                        if sel == "/exit" {
+                                            self.save_current_session();
+                                            break;
+                                        } else if sel == "/sdd" || sel == "/eval" {
+                                            self.input = format!("{} ", sel);
+                                            self.input_cursor = self.input.len();
+                                        } else {
+                                            let _ = self.handle_slash_command(sel);
                                         }
                                     }
                                     ActiveModal::Updater => {
@@ -3858,6 +3840,49 @@ impl TuiApp {
             let doctor = cynapse_core::doctor::CynapseDoctor::new(models_dir, db_path, true);
             let _ = tx.send(doctor.run_diagnostics());
         });
+    }
+
+    /// Resolve the GGUF model currently selected inside `/soup`.
+    pub(crate) fn selected_soup_model_name(&self) -> String {
+        let scanned = self.scan_models_sync();
+        if !scanned.is_empty() {
+            scanned[self.soup_model_idx % scanned.len()].name.clone()
+        } else {
+            self.active_model_name.clone()
+        }
+    }
+
+    /// Run a real zero-copy mmap GGUF tensor pathology scan across all `blk.<N>.*` layers
+    /// of the model selected in `/soup`, auto-collect weak layers, and persist `targets.json`.
+    pub(crate) fn run_real_soup_scan(&mut self) {
+        let model_name = self.selected_soup_model_name();
+        let path = self.models_dir.join(&model_name);
+        match cynapse_engine::neuron_surgery::scan_gguf_layer_health(&path) {
+            Ok(scores) => {
+                let scan = cynapse_core::weight_heatmap::build_heatmap_scan(&model_name, &scores, 0.50, 0.72);
+                let clean = model_name.trim_end_matches(".gguf");
+                let targets_p = PathBuf::from("models/adapters").join(format!("{}-targets.json", clean));
+                let _ = scan.save_targets(&targets_p);
+                let list_str = scan
+                    .auto_collected
+                    .iter()
+                    .take(10)
+                    .map(|i| format!("L{}", i))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.soup_log = format!(
+                    "[SCAN OK] {} -> {} [{}]",
+                    model_name,
+                    scan.summary_line(),
+                    list_str
+                );
+                self.soup_real_scan = Some(scan);
+            }
+            Err(e) => {
+                self.soup_log = format!("[SCAN WARN] {}", e);
+                self.soup_real_scan = None;
+            }
+        }
     }
 
     pub(crate) fn scan_models_sync(&self) -> Vec<ModelItem> {

@@ -802,15 +802,16 @@ impl TuiApp {
                 ]));
                 config_lines.push(Line::from(""));
 
-                // Field 2: Architecture / Method
+                // Field 2: Scope / Targeted Weak Layers vs Full Model Cram
                 let method_str = if self.soup_use_streaming {
-                    "Layer-Streaming (Low-RAM APU)"
+                    "Targeted Weak Layers Only (Fast Auto-Collected)"
                 } else {
-                    "Standard LoRA (Requires Discrete VRAM)"
+                    "Full Model Cram (All Layers)"
                 };
                 config_lines.push(Line::from(vec![
-                    Span::styled(if self.soup_field_idx == 2 { " > [3] Method:     " } else { "   [3] Method:     " }, f_style(2)),
+                    Span::styled(if self.soup_field_idx == 2 { " > [3] Scope:      " } else { "   [3] Scope:      " }, f_style(2)),
                     Span::styled(format!(" {} ", method_str), if self.soup_field_idx == 2 { Style::default().fg(Color::Green).add_modifier(Modifier::BOLD) } else { Style::default().fg(Color::LightGreen) }),
+                    Span::styled(" [m: toggle]", t.dim_text()),
                 ]));
                 config_lines.push(Line::from(""));
 
@@ -859,8 +860,8 @@ impl TuiApp {
                     .style(Style::default().bg(t.card_bg()));
 
                 let bar_scale = (preflight_area.width as usize).saturating_sub(34).clamp(6, 18);
-                let headroom_mb = self.hw_info.ram_total_mb.saturating_sub(self.hw_info.ram_used_mb + 1850);
-                let is_ram_safe = self.hw_info.ram_used_mb + 1850 <= self.hw_info.ram_total_mb.saturating_sub(1024);
+                let headroom_mb = self.hw_info.ram_total_mb.saturating_sub(self.hw_info.ram_used_mb + 350);
+                let is_ram_safe = self.hw_info.ram_used_mb + 350 <= self.hw_info.ram_total_mb.saturating_sub(512);
 
                 let mut preflight_lines = Vec::new();
                 preflight_lines.push(Line::from(""));
@@ -967,16 +968,23 @@ impl TuiApp {
                     .style(Style::default().bg(t.card_bg()));
 
                 let mut monitor_lines = Vec::new();
-                let n_layers = if self.active_model_name.to_lowercase().contains("0.5b") {
-                    24
-                } else if self.active_model_name.to_lowercase().contains("9b") {
-                    40
-                } else if self.active_model_name.to_lowercase().contains("27b") || self.active_model_name.to_lowercase().contains("35b") {
-                    64
-                } else {
-                    32
+                let fallback_scan;
+                let (scan, is_measured) = match self.soup_real_scan.as_ref().filter(|s| s.model_name == model_name) {
+                    Some(real) => (real, true),
+                    None => {
+                        let n_layers = if model_name.to_lowercase().contains("0.5b") {
+                            24
+                        } else if model_name.to_lowercase().contains("9b") {
+                            40
+                        } else if model_name.to_lowercase().contains("27b") || model_name.to_lowercase().contains("35b") {
+                            64
+                        } else {
+                            32
+                        };
+                        fallback_scan = cynapse_core::weight_heatmap::estimate_layer_scores(&model_name, n_layers);
+                        (&fallback_scan, false)
+                    }
                 };
-                let scan = cynapse_core::weight_heatmap::estimate_layer_scores(&self.active_model_name, n_layers);
                 let mut heat_spans = vec![Span::styled("  Heatmap: ", t.dim_text())];
                 for lh in &scan.layers {
                     let (ch, col) = match lh.tier {
@@ -986,10 +994,24 @@ impl TuiApp {
                     };
                     heat_spans.push(Span::styled(ch, Style::default().fg(col)));
                 }
+                heat_spans.push(Span::styled(
+                    if is_measured { "  [MEASURED GGUF]" } else { "  [Press 's' to Scan GGUF]" },
+                    if is_measured { Style::default().fg(Color::Green).add_modifier(Modifier::BOLD) } else { Style::default().fg(Color::Yellow) },
+                ));
                 monitor_lines.push(Line::from(heat_spans));
+                let collected_preview = scan
+                    .auto_collected
+                    .iter()
+                    .take(12)
+                    .map(|i| format!("L{}", i))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 monitor_lines.push(Line::from(vec![
                     Span::styled("  Targets: ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!("{} [Heuristic]", scan.summary_line()), Style::default().fg(Color::LightRed)),
+                    Span::styled(
+                        format!("{} -> [{}]", scan.summary_line(), collected_preview),
+                        Style::default().fg(Color::LightRed),
+                    ),
                 ]));
                 let pct = if self.soup_train_total > 0 {
                     (self.soup_train_step as f32 / self.soup_train_total as f32 * 100.0) as usize
@@ -1041,20 +1063,22 @@ impl TuiApp {
 
                 // 4. Action controls footer
                 let action_spans = vec![
-                    Span::styled(" [Tab / ↑↓] ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-                    Span::raw("Navigate  │  "),
-                    Span::styled(" [Space / ←→] ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-                    Span::raw("Change  │  "),
+                    Span::styled(" [Tab/↑↓] ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                    Span::raw("Nav │ "),
+                    Span::styled(" [←→] ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                    Span::raw("Change │ "),
+                    Span::styled(" [s] ", Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD)),
+                    Span::raw("Scan Weights │ "),
+                    Span::styled(" [m] ", Style::default().fg(Color::LightYellow).add_modifier(Modifier::BOLD)),
+                    Span::raw("Targeted/Full │ "),
                     Span::styled(" [g] ", Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD)),
-                    Span::raw("Auto-Synth (50)  │  "),
+                    Span::raw("Synth │ "),
                     Span::styled(" [t] ", Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD)),
-                    Span::raw("Benchmark  │  "),
+                    Span::raw("Bench │ "),
                     Span::styled(" [a] ", Style::default().fg(Color::LightMagenta).add_modifier(Modifier::BOLD)),
-                    Span::raw("Adapters  │  "),
-                    Span::styled(" [v] ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
-                    Span::raw("Neuron Vector  │  "),
+                    Span::raw("Adapters │ "),
                     Span::styled(" [Enter] ", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
-                    Span::raw("Start/Pause  │  "),
+                    Span::raw("Train │ "),
                     Span::styled(" [Esc] ", Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)),
                     Span::raw("Close"),
                 ];
@@ -1270,33 +1294,11 @@ impl TuiApp {
                 f.render_widget(list, area);
             }
             ActiveModal::CommandPalette => {
-                let area = centered_rect(56, 50, f.area());
+                let area = centered_rect(64, 58, f.area());
                 f.render_widget(Clear, area);
 
-                const PALETTE_COMMANDS: &[(&str, &str)] = &[
-                    ("/help", "Interactive help & keybindings"),
-                    ("/dendrite", "3D Planetary Graph Visualizer"),
-                    ("/theme", "Switch UI theme palette"),
-                    ("/model", "Switch or pull LLM models"),
-                    ("/session", "Saved conversation sessions"),
-                    ("/doctor", "System self-healing diagnostics"),
-                    ("/security", "Zero-Breach digital forensics threat scanner"),
-                    ("/synapse", "Synapse modular tool extension hub"),
-                    ("/soup", "Soup LoRA training & GGUF export profiler"),
-                    ("/spec", "Toggle n-gram speculative prompt lookup"),
-                    ("/sdd", "Scaffold SPEC.md + GATES.md (Spec-Driven Dev)"),
-                    ("/eval", "Sequential A/B benchmark between two GGUF models"),
-                    ("/rewind", "Rewind last conversational turn"),
-                    ("/fork", "Branch session into new fork"),
-                    ("/bots", "Bot profile catalog"),
-                    ("/persona", "Manage AI personality personas"),
-                    ("/undo", "Undo latest file modifications"),
-                    ("/clear", "Clear chat history"),
-                    ("/exit", "Save and exit Cynapse"),
-                ];
-
                 let mut items = Vec::new();
-                for (idx, (cmd, desc)) in PALETTE_COMMANDS.iter().enumerate() {
+                for (idx, sc) in crate::app::SLASH_COMMANDS.iter().enumerate() {
                     let is_cursor = idx == self.palette_selected_idx;
                     let prefix = if is_cursor { "> " } else { "  " };
                     let style = if is_cursor {
@@ -1306,8 +1308,8 @@ impl TuiApp {
                     };
                     let line = Line::from(vec![
                         Span::styled(prefix, style),
-                        Span::styled(format!("{:<14}", cmd), if is_cursor { Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD) } else { Style::default().fg(Color::Cyan) }),
-                        Span::styled(format!(" {}", desc), if is_cursor { Style::default().fg(Color::White) } else { t.dim_text() }),
+                        Span::styled(format!("{:<14}", sc.name), if is_cursor { Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD) } else { Style::default().fg(Color::Cyan) }),
+                        Span::styled(format!(" {}", sc.description), if is_cursor { Style::default().fg(Color::White) } else { t.dim_text() }),
                     ]);
                     items.push(ListItem::new(line));
                 }

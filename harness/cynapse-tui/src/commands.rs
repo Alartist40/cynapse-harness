@@ -392,6 +392,7 @@ impl TuiApp {
 
         if trimmed == "/soup" || trimmed == "/finetune" || trimmed == "/training" {
             self.modal = ActiveModal::SoupProfiler;
+            self.run_real_soup_scan();
             return true;
         }
 

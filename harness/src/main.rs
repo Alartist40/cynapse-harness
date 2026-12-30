@@ -491,15 +491,17 @@ async fn main() -> Result<()> {
                     if let Some(ref d) = dpo {
                         println!("DPO Dataset    : {}", d.display());
                     }
+                    let mut loaded_targets: Option<Vec<usize>> = None;
                     if let Some(ref tp) = targets {
                         if let Some(scan) = cynapse_core::weight_heatmap::HeatmapScan::load_targets(tp) {
                             println!("Heatmap Targets: {} ({})", tp.display(), scan.summary_line());
+                            loaded_targets = Some(scan.auto_collected);
                         }
                     }
                     println!("Output F16     : {}", out_f16.display());
                     println!("Epochs / Scale : {} epochs | scale={:.4}", epochs, scale);
                     println!("----------------------------------------------------------------------");
-                    let rep = cynapse_engine::neuron_surgery::train_f16_gguf_sft_dpo(
+                    let rep = cynapse_engine::neuron_surgery::train_f16_gguf_sft_dpo_targeted(
                         &base_path,
                         &data,
                         dpo.as_deref(),
@@ -507,6 +509,7 @@ async fn main() -> Result<()> {
                         cvec.as_deref(),
                         epochs,
                         scale,
+                        loaded_targets.as_deref(),
                     ).map_err(|e| anyhow::anyhow!(e))?;
                     println!("✓ F16 Layer-Streaming Training Complete in {:.2}s!", rep.elapsed_secs);
                     println!("  Architecture       : {} (d_model={}, layers={})", rep.arch, rep.d_model, rep.n_layers);
@@ -522,6 +525,23 @@ async fn main() -> Result<()> {
                         println!("✓ Quantized Q4_K_M GGUF ready at: {}", q4_path.display());
                     }
                     println!("======================================================================");
+                }
+                "scan" => {
+                    let f16_in = base.unwrap_or_else(|| models_dir.join("Ecliptic-1B-F16.gguf"));
+                    let model_name = f16_in
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("model.gguf")
+                        .to_string();
+                    let scores = cynapse_engine::neuron_surgery::scan_gguf_layer_health(&f16_in)
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                    let scan = cynapse_core::weight_heatmap::build_heatmap_scan(&model_name, &scores, 0.50, 0.72);
+                    let clean = model_name.trim_end_matches(".gguf");
+                    let out_p = targets.unwrap_or_else(|| PathBuf::from("models/adapters").join(format!("{}-targets.json", clean)));
+                    scan.save_targets(&out_p)?;
+                    println!("Model          : {} ({} layers)", model_name, scan.total_layers);
+                    println!("Weak Targets   : {:?} ({})", scan.auto_collected, scan.summary_line());
+                    println!("Saved Manifest : {}", out_p.display());
                 }
                 "export" => {
                     let f16_in = base.or(out).unwrap_or_else(|| models_dir.join("Ecliptic-1B-F16.gguf"));
