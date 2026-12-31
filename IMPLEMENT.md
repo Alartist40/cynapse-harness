@@ -358,3 +358,10 @@ Docs brought current: README (MAX_AGENT_STEPS 14, 14-check doctor + exit-1, inst
   - `T3 SafeTensors 3-Stage Stream` (`TRELLIS.2-4B` -> binary `.glb` `25,088 B`, `72` voxels): `175 ms`, `1,279 MB` RSS.
   - `T4 Vulkan GPU Offload` (`Ecliptic-2B-Q4_K_M`, `-ngl 99`, UMA-guarded): `2,495 MB` peak RSS (`7,668 MB` host RAM remained free).
   - `Kotoba ComfyUI DAG`: 4-stage multimodal pipeline executed sequentially + 2nd run `100% [CACHE HIT]`.
+- **Real 44.3 GB External-Drive Multimodal Verification (`/run/media/xander/7A6601066600C4BB/Xander/models/`)**:
+  - Verified all 5 real external model families sequentially under `LEAFCUTTER_CACHE_MB=768` and `RAYON_NUM_THREADS=4` with zero disk copy and zero host strain:
+    1. `Qwen-Image-2.1-Turbo-Uncensored-AD-Q4_K.gguf` (`4.92 GiB`, `qwen3vl` 36L): `"Good morning friend"` -> `"おはようございます、友達"` (`587 MB` RSS).
+    2. `qwen-image-2.1-step90000-Q4_K_M.gguf` (`4.17 GiB`, 32 Flow-DiT blocks): `256×256` PNG (`196,947 B`) in `6.70s` (`587 MB` RSS).
+    3. `Ideogram-4.6-dev-Q4_K_M.gguf` (`5.76 GiB`, 34 Flow-DiT layers): `256×256` PNG (`196,947 B`) in `7.82s` (`587 MB` RSS).
+    4. `TRELLIS.2-4B` (`15.1 GiB`, 9 SafeTensors): 3-stage `POSIX_FADV_DONTNEED` stream -> binary glTF 2.0 `.glb` (`25,088 B`, `72` voxels) in `2.31s` (`587 MB` RSS).
+    5. `Haru-4B-Q8_0.gguf` (`6.17 GiB`, 32L Hybrid DeltaNet): fixed 2D `F32`/`F16` linear weight transpose (`ssm_in_a`/`ssm_in_b`), Haru grouped V-head pairing (`h_qk = h_v / 2`), XML special-token pretokenization (`<think>`), Rayon/AVX2 `Q8_0` GEMM/GEMV, and `codec.enc` steady-state silence `audio_in.{model,user}` projector -> coherent speak-first reply `"Yeah. Yeah."` in `84.3s` over USB (`784 MB` active RSS).
