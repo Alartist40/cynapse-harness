@@ -476,6 +476,8 @@ pub struct TuiApp {
     pub soup_show_adapters: bool,
     pub soup_gallery_idx: usize,
     pub soup_real_scan: Option<cynapse_core::weight_heatmap::HeatmapScan>,
+    pub soup_child: Option<std::process::Child>,
+    pub soup_spawn_requested: bool,
 }
 
 impl TuiApp {
@@ -662,14 +664,16 @@ impl TuiApp {
             soup_epochs_idx: 1,    // 3 epochs
             soup_is_training: false,
             soup_train_step: 0,
-            soup_train_total: 300,
-            soup_train_loss: 2.15,
+            soup_train_total: 0,
+            soup_train_loss: 0.0,
             soup_log: "Ready. Select parameter with Tab / Up / Down. Press Space to toggle, Enter to start.".to_string(),
-            soup_loss_history: vec![2.15, 2.08, 1.95, 1.82, 1.68, 1.54, 1.39, 1.25, 1.10, 0.98, 0.85, 0.72, 0.61, 0.52, 0.45],
+            soup_loss_history: Vec::new(),
             soup_show_benchmark: false,
             soup_show_adapters: false,
             soup_gallery_idx: 0,
             soup_real_scan: None,
+            soup_child: None,
+            soup_spawn_requested: false,
         }
     }
 
@@ -1493,9 +1497,15 @@ impl TuiApp {
                 }
             }
 
-            if self.soup_is_training {
-                self.soup_is_training = false;
-                let selected_model = self.selected_soup_model_name();
+            if self.soup_spawn_requested {
+                self.soup_spawn_requested = false;
+                let mut selected_model = self.selected_soup_model_name();
+                if !selected_model.to_lowercase().contains("f16") {
+                    if let Some((f16_idx, sibling)) = self.find_f16_sibling_for(&selected_model) {
+                        self.soup_model_idx = f16_idx;
+                        selected_model = sibling;
+                    }
+                }
                 let base_path = self.models_dir.join(&selected_model);
                 let clean_model = selected_model.trim_end_matches(".gguf");
                 let ad_dir = PathBuf::from("models/adapters");
@@ -1513,13 +1523,16 @@ impl TuiApp {
                 let ds = PathBuf::from(&self.soup_dataset_path);
                 let is_f16 = selected_model.to_lowercase().contains("f16");
                 if !is_f16 {
+                    self.soup_is_training = false;
                     self.soup_log = format!(
-                        "[GUARD] Pure-Rust Soup requires an F16 base model (selected: {}). Cycle [1] Base Model to an *-F16.gguf file.",
+                        "[GUARD] Pure-Rust Soup requires an F16 base model (selected: {}). Cycle [1] to *-F16.gguf or press 'v' for .cvec.gguf steering.",
                         selected_model
                     );
                 } else if !base_path.exists() {
+                    self.soup_is_training = false;
                     self.soup_log = format!("[ERROR] Base model not found: {}", base_path.display());
                 } else if !ds.is_file() {
+                    self.soup_is_training = false;
                     self.soup_log = format!("[ERROR] Dataset not found: {} (press 'g' or set path)", ds.display());
                 } else if let Ok(exe) = std::env::current_exe() {
                     let _ = std::fs::create_dir_all("data");
@@ -1549,42 +1562,74 @@ impl TuiApp {
                     }
                     match cmd.spawn() {
                         Ok(child) => {
+                            let pid = child.id();
+                            self.soup_child = Some(child);
+                            self.soup_is_training = true;
+                            self.soup_loss_history.clear();
                             let mode_tag = if self.soup_use_streaming { "Targeted Weak Layers" } else { "Full Cram" };
                             self.soup_log = format!(
                                 "[RUNNING pid={} · {}] Live log: {}",
-                                child.id(),
+                                pid,
                                 mode_tag,
                                 log_path.display()
                             );
                             self.toast = Some((
-                                format!("🚀 Soup {} started on {} (PID {})", mode_tag, selected_model, child.id()),
+                                format!("🚀 Soup {} started on {} (PID {})", mode_tag, selected_model, pid),
                                 std::time::Instant::now(),
                             ));
                         }
                         Err(e) => {
+                            self.soup_is_training = false;
                             self.soup_log = format!("[ERROR] Failed to spawn cynapse soup train: {}", e);
                         }
                     }
                 }
             }
-            if self.modal == ActiveModal::SoupProfiler && self.anim_tick % 20 == 0 {
+            if let Some(child) = &mut self.soup_child {
+                if let Ok(Some(status)) = child.try_wait() {
+                    self.soup_child = None;
+                    self.soup_is_training = false;
+                    if status.success() && self.soup_train_total > 0 {
+                        self.soup_train_step = self.soup_train_total;
+                    }
+                }
+            }
+            if (self.modal == ActiveModal::SoupProfiler || self.soup_is_training) && self.anim_tick % 20 == 0 {
                 if let Ok(raw) = std::fs::read_to_string("data/soup_train.log") {
+                    let mut parsed_losses = Vec::new();
                     for l in raw.lines() {
                         if let Some(rest) = l.strip_prefix("[Step ") {
-                            if let Some((nums, _)) = rest.split_once(']') {
+                            if let Some((nums, tail)) = rest.split_once(']') {
                                 if let Some((a, b)) = nums.split_once('/') {
                                     if let (Ok(step), Ok(tot)) = (a.parse::<usize>(), b.parse::<usize>()) {
                                         self.soup_train_step = step;
                                         self.soup_train_total = tot.max(1);
                                     }
                                 }
+                                if let Some(m_pos) = tail.find("margin=") {
+                                    let val_str: String = tail[m_pos + 7..]
+                                        .chars()
+                                        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+                                        .collect();
+                                    if let Ok(margin) = val_str.parse::<f32>() {
+                                        let pseudo_loss = (2.0 - margin).clamp(0.01, 4.0);
+                                        self.soup_train_loss = pseudo_loss;
+                                        parsed_losses.push(pseudo_loss);
+                                    }
+                                }
                             }
                         }
                     }
-                    if let Some(last) = raw.lines().rev().find(|l| !l.trim().is_empty()) {
-                        self.soup_log = crate::harness_ui::truncate_chars(last.trim(), 96);
-                        if last.contains("\"status\":\"SUCCESS\"") {
-                            self.soup_train_step = self.soup_train_total;
+                    if !parsed_losses.is_empty() {
+                        let start = parsed_losses.len().saturating_sub(18);
+                        self.soup_loss_history = parsed_losses[start..].to_vec();
+                    }
+                    if self.soup_is_training || self.soup_train_step > 0 {
+                        if let Some(last) = raw.lines().rev().find(|l| !l.trim().is_empty()) {
+                            self.soup_log = crate::harness_ui::truncate_chars(last.trim(), 96);
+                            if last.contains("\"status\":\"SUCCESS\"") {
+                                self.soup_train_step = self.soup_train_total;
+                            }
                         }
                     }
                 }
@@ -2069,7 +2114,10 @@ impl TuiApp {
 
                             match key.code {
                                 KeyCode::Esc | KeyCode::Char('q') => {
-                                    if self.modal == ActiveModal::ToolApproval {
+                                    if self.modal == ActiveModal::SoupProfiler && (self.soup_show_benchmark || self.soup_show_adapters) {
+                                        self.soup_show_benchmark = false;
+                                        self.soup_show_adapters = false;
+                                    } else if self.modal == ActiveModal::ToolApproval {
                                         self.handle_approval_decision(false);
                                     } else if self.modal == ActiveModal::ThemePicker {
                                         self.theme = crate::theme::load_theme();
@@ -2149,7 +2197,11 @@ impl TuiApp {
                                         self.security_scroll_idx = self.security_scroll_idx.saturating_sub(1);
                                     }
                                     ActiveModal::SoupProfiler => {
-                                        self.soup_field_idx = if self.soup_field_idx > 0 { self.soup_field_idx - 1 } else { 5 };
+                                        if self.soup_show_adapters {
+                                            self.soup_gallery_idx = self.soup_gallery_idx.saturating_sub(1);
+                                        } else if !self.soup_show_benchmark {
+                                            self.soup_field_idx = if self.soup_field_idx > 0 { self.soup_field_idx - 1 } else { 5 };
+                                        }
                                     }
                                     ActiveModal::MemoryGraph => {
                                         self.galaxy_pitch -= 0.15;
@@ -2197,7 +2249,16 @@ impl TuiApp {
                                         self.security_scroll_idx += 1;
                                     }
                                     ActiveModal::SoupProfiler => {
-                                        self.soup_field_idx = (self.soup_field_idx + 1) % 6;
+                                        if self.soup_show_adapters {
+                                            let count = std::fs::read_dir("models/adapters")
+                                                .map(|rd| rd.flatten().filter(|e| e.path().is_file()).count())
+                                                .unwrap_or(0);
+                                            if count > 0 && self.soup_gallery_idx + 1 < count {
+                                                self.soup_gallery_idx += 1;
+                                            }
+                                        } else if !self.soup_show_benchmark {
+                                            self.soup_field_idx = (self.soup_field_idx + 1) % 6;
+                                        }
                                     }
                                     ActiveModal::MemoryGraph => {
                                         self.galaxy_pitch += 0.15;
@@ -2374,29 +2435,7 @@ impl TuiApp {
                                             3 => self.soup_lora_rank_idx = (self.soup_lora_rank_idx + 1) % 4,
                                             4 => self.soup_epochs_idx = (self.soup_epochs_idx + 1) % 4,
                                             5 => {
-                                                if self.soup_is_training {
-                                                    self.soup_is_training = false;
-                                                    self.soup_log = "[PAUSED] Training halted by user.".to_string();
-                                                } else {
-                let ds_path = std::path::Path::new(&self.soup_dataset_path);
-                if self.soup_dataset_path.is_empty() || !ds_path.exists() {
-                    self.soup_log = "[ERROR] Dataset not found! Press 'g' to auto-synthesize.".to_string();
-                } else if ds_path.is_dir() {
-                    self.soup_log = "[ERROR] Target is a directory! Set dataset to data/train.jsonl".to_string();
-                } else {
-                    let ceiling_mb = self.hw_info.ram_total_mb.saturating_sub(512);
-                    if self.hw_info.ram_used_mb + 350 > ceiling_mb {
-                        self.soup_log = format!("[RAM GUARD] Memory ceiling exceeded ({}/{} MB used + 350MB mmap pass). Free ~400 MB first.", self.hw_info.ram_used_mb, self.hw_info.ram_total_mb);
-                    } else {
-                        self.soup_is_training = true;
-                        self.soup_train_step = 0;
-                        self.soup_train_total = match self.soup_epochs_idx { 0 => 100, 1 => 300, 2 => 500, _ => 1000 };
-                        self.soup_train_loss = 2.40;
-                        self.soup_loss_history = vec![2.40];
-                        self.soup_log = "Streaming forward/backward passes on model layers...".to_string();
-                    }
-                }
-                                                }
+                                                self.toggle_soup_training();
                                             }
                                             _ => {}
                                         }
@@ -2601,32 +2640,13 @@ impl TuiApp {
                                         self.trigger_security_scan();
                                     }
                                     ActiveModal::SoupProfiler => {
-                                        if self.soup_field_idx == 1 {
+                                        if self.soup_show_benchmark || self.soup_show_adapters {
+                                            self.soup_show_benchmark = false;
+                                            self.soup_show_adapters = false;
+                                        } else if self.soup_field_idx == 1 {
                                             self.soup_dataset_editing = !self.soup_dataset_editing;
                                         } else {
-                                            if self.soup_is_training {
-                                                self.soup_is_training = false;
-                                                self.soup_log = "[PAUSED] Training halted by user.".to_string();
-                                            } else {
-                                                let ds_path = std::path::Path::new(&self.soup_dataset_path);
-                                                if self.soup_dataset_path.is_empty() || !ds_path.exists() {
-                                                    self.soup_log = "[ERROR] Dataset not found! Press 'g' to auto-synthesize.".to_string();
-                                                } else if ds_path.is_dir() {
-                                                    self.soup_log = "[ERROR] Target is a directory! Set dataset to data/train.jsonl".to_string();
-                                                } else {
-                                                    let ceiling_mb = self.hw_info.ram_total_mb.saturating_sub(512);
-                                                    if self.hw_info.ram_used_mb + 350 > ceiling_mb {
-                                                        self.soup_log = format!("[RAM GUARD] Memory ceiling exceeded ({}/{} MB used + 350MB mmap pass). Free ~400 MB first.", self.hw_info.ram_used_mb, self.hw_info.ram_total_mb);
-                                                    } else {
-                                                        self.soup_is_training = true;
-                                                        self.soup_train_step = 0;
-                                                        self.soup_train_total = match self.soup_epochs_idx { 0 => 100, 1 => 300, 2 => 500, _ => 1000 };
-                                                        self.soup_train_loss = 2.40;
-                                                        self.soup_loss_history = vec![2.40];
-                                                        self.soup_log = "Streaming forward/backward passes on model layers...".to_string();
-                                                    }
-                                                }
-                                            }
+                                            self.toggle_soup_training();
                                         }
                                     }
                                     ActiveModal::ToolApproval => {
@@ -2703,8 +2723,7 @@ impl TuiApp {
                                                 self.trigger_security_scan();
                                                 self.modal = ActiveModal::SecurityForensics;
                                             } else if syn.name == "soup" {
-                                                self.modal = ActiveModal::SoupProfiler;
-                                                self.run_real_soup_scan();
+                                                self.open_soup_studio();
                                             } else {
                                                 let current = syn.enabled.unwrap_or(true);
                                                 let _ = reg.set_enabled(&syn.name, !current);
@@ -3840,6 +3859,85 @@ impl TuiApp {
             let doctor = cynapse_core::doctor::CynapseDoctor::new(models_dir, db_path, true);
             let _ = tx.send(doctor.run_diagnostics());
         });
+    }
+
+    /// Open `/soup` Studio, preferring an `*-F16.gguf` model on first open so users can train immediately.
+    pub(crate) fn open_soup_studio(&mut self) {
+        self.modal = ActiveModal::SoupProfiler;
+        self.soup_show_benchmark = false;
+        self.soup_show_adapters = false;
+        let scanned = self.scan_models_sync();
+        if !scanned.is_empty() {
+            let cur = &scanned[self.soup_model_idx % scanned.len()].name;
+            if !cur.to_lowercase().contains("f16") {
+                if let Some((idx, _)) = self.find_f16_sibling_for(cur) {
+                    self.soup_model_idx = idx;
+                } else if let Some(idx) = scanned.iter().position(|m| m.name.to_lowercase().contains("f16")) {
+                    self.soup_model_idx = idx;
+                }
+            }
+        }
+        self.run_real_soup_scan();
+    }
+
+    /// Find a matching or fallback `*-F16.gguf` model index and filename in `scan_models_sync()`.
+    pub(crate) fn find_f16_sibling_for(&self, selected_name: &str) -> Option<(usize, String)> {
+        let scanned = self.scan_models_sync();
+        let stem = selected_name
+            .trim_end_matches(".gguf")
+            .split('-')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_lowercase();
+        if !stem.is_empty() {
+            if let Some((i, m)) = scanned.iter().enumerate().find(|(_, m)| {
+                let low = m.name.to_lowercase();
+                low.contains("f16") && low.starts_with(&stem)
+            }) {
+                return Some((i, m.name.clone()));
+            }
+        }
+        scanned
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.name.to_lowercase().contains("f16"))
+            .map(|(i, m)| (i, m.name.clone()))
+    }
+
+    /// Start or halt background `cynapse soup train` cleanly from the TUI.
+    pub(crate) fn toggle_soup_training(&mut self) {
+        if self.soup_is_training {
+            if let Some(mut child) = self.soup_child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            self.soup_is_training = false;
+            self.soup_spawn_requested = false;
+            self.soup_log = "[PAUSED] Training subprocess terminated cleanly by user.".to_string();
+            return;
+        }
+        let ds_path = std::path::Path::new(&self.soup_dataset_path);
+        if self.soup_dataset_path.is_empty() || !ds_path.exists() {
+            self.soup_log = "[ERROR] Dataset not found! Press 'g' to auto-synthesize.".to_string();
+        } else if ds_path.is_dir() {
+            self.soup_log = "[ERROR] Target is a directory! Set dataset to data/train.jsonl".to_string();
+        } else {
+            let ceiling_mb = self.hw_info.ram_total_mb.saturating_sub(512);
+            if self.hw_info.ram_used_mb + 350 > ceiling_mb {
+                self.soup_log = format!(
+                    "[RAM GUARD] Memory ceiling exceeded ({}/{} MB used + 350MB mmap pass). Free ~400 MB first.",
+                    self.hw_info.ram_used_mb, self.hw_info.ram_total_mb
+                );
+            } else {
+                self.soup_train_step = 0;
+                self.soup_train_total = 0;
+                self.soup_train_loss = 0.0;
+                self.soup_loss_history.clear();
+                self.soup_spawn_requested = true;
+                self.soup_log = "Launching pure-Rust F16 layer-streaming trainer...".to_string();
+            }
+        }
     }
 
     /// Resolve the GGUF model currently selected inside `/soup`.

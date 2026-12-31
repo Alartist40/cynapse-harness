@@ -492,3 +492,34 @@
         assert_eq!(app.subagent_mgr.get_status(task_id), Some(cynapse_core::subagent::SubagentStatus::Cancelled));
         assert!(app.messages.iter().any(|m| m.content.contains("stalled (> 2m) and was auto-cancelled")));
     }
+
+    #[test]
+    fn test_soup_studio_initial_state_and_f16_auto_selection() {
+        let graph = Arc::new(cynapse_memory::graph::Dendrite::new());
+        let ctx = cynapse_memory::context::DendriteContext::new(Arc::clone(&graph), None);
+        let tmp = std::env::temp_dir().join("cynapse_soup_f16_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("Alpha-1B-Q4_K_M.gguf"), b"GGUF\x03\x00\x00\x00").unwrap();
+        std::fs::write(tmp.join("Alpha-1B-F16.gguf"), b"GGUF\x03\x00\x00\x00").unwrap();
+
+        let mut app = TuiApp::new(
+            tmp.clone(),
+            "Alpha-1B-Q4_K_M.gguf".into(),
+            "http://127.0.0.1:59999".into(),
+            graph,
+            None,
+            ctx,
+        );
+        // Must start clean without fake demo sparkline or fake loss
+        assert_eq!(app.soup_train_total, 0);
+        assert_eq!(app.soup_train_loss, 0.0);
+        assert!(app.soup_loss_history.is_empty());
+
+        // Opening /soup should auto-select the sibling *-F16.gguf model
+        app.open_soup_studio();
+        assert_eq!(app.modal, ActiveModal::SoupProfiler);
+        assert_eq!(app.selected_soup_model_name(), "Alpha-1B-F16.gguf");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }

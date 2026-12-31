@@ -232,24 +232,32 @@ impl LlamaServerDaemon {
         let arm_cpu_backend = find_arm_cpu_backend();
         let fast_cores = fast_cpu_cores();
         let profile = detect_model_profile(model_path);
-        let moe_cpu_split = vulkan_backend.is_some() && profile == ModelProfile::MoE && avail_mb < model_mb + 1200;
+        let dedicated_vram = crate::detect_vram_free_mb().unwrap_or(0);
+        let uma_safe_mb = leafcutter::detect::uma_vulkan_safe_budget_mb(
+            leafcutter::detect::probe_hardware().ram_total_mb,
+            avail_mb,
+            dedicated_vram,
+        );
+        let moe_cpu_split = vulkan_backend.is_some() && profile == ModelProfile::MoE && model_mb > uma_safe_mb;
         let ngl = if let Some(custom_ngl) = crate::gpu_layers() {
             custom_ngl.to_string()
         } else if profile == ModelProfile::TernaryCpu {
             // Ternary / PTQ1_0 models (e.g. Bonsai-27B) run fastest on dedicated CPU kernels without GPU offload.
             "0".to_string()
-        } else if vulkan_backend.is_some() && (avail_mb >= model_mb + 1200 || moe_cpu_split) {
-            // Offload full dense models when VRAM/RAM fits, or attention+routers on MoE models with `--cpu-moe`.
+        } else if vulkan_backend.is_some() && (model_mb <= uma_safe_mb || moe_cpu_split) {
+            // Offload full dense models only within Magnitude UMA safe heap ceiling, or attention+routers on MoE with `--cpu-moe`.
             "99".to_string()
         } else {
             "0".to_string()
         };
+        let bpw = if profile == ModelProfile::TernaryCpu { 2.0 } else { 4.5 };
+        let is_uma_low = dedicated_vram == 0 && avail_mb < 9000;
         let threads = if std::env::var("CYNAPSE_THREADS").is_ok() {
             crate::physical_core_count().to_string()
         } else if let Some(ref cores) = fast_cores {
-            cores.len().clamp(2, 8).to_string()
+            leafcutter::detect::select_decode_threads(cores.len(), bpw, is_uma_low).to_string()
         } else {
-            crate::physical_core_count().to_string()
+            leafcutter::detect::select_decode_threads(crate::physical_core_count(), bpw, is_uma_low).to_string()
         };
         let ctx_val = crate::engine_ctx_size();
         let ctx_size = ctx_val.to_string();

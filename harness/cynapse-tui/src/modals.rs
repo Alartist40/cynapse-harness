@@ -661,28 +661,37 @@ impl TuiApp {
                             }
                         }
                     }
-                    if found_adapters.is_empty() {
-                        found_adapters.push(("qwen2.5-0.5b-instruct-lora-r16.gguf".to_string(), 18.4));
-                        found_adapters.push(("ornith-1.5-9b-cyber-lora-r16.gguf".to_string(), 42.1));
-                    }
+                    found_adapters.sort_by(|a, b| a.0.cmp(&b.0));
 
                     let max_g_vis = g_chunks[0].height.saturating_sub(2) as usize;
                     let scroll_start = self.soup_gallery_idx.min(found_adapters.len().saturating_sub(max_g_vis));
 
                     let mut items = Vec::new();
-                    for (idx, (name, size_mb)) in found_adapters.iter().skip(scroll_start).take(max_g_vis).enumerate() {
-                        let abs_idx = scroll_start + idx;
-                        let is_sel = abs_idx == self.soup_gallery_idx;
-                        let cursor = if is_sel { "> " } else { "  " };
-                        let line = Line::from(vec![
-                            Span::styled(cursor, if is_sel { t.highlight_item() } else { Style::default().fg(Color::White) }),
-                            Span::styled(format!("{:<42} ", name), if is_sel { t.highlight_item() } else { Style::default().fg(Color::White) }),
-                            Span::styled(format!("{:.1} MB ", size_mb), Style::default().fg(Color::LightCyan)),
-                            Span::styled("Rank: 16 (Alpha: 32) ", t.dim_text()),
-                            Span::styled("Loss: 0.385 ", Style::default().fg(Color::LightGreen)),
-                            Span::styled("[✓ READY FOR INFERENCE]", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
-                        ]);
-                        items.push(ListItem::new(line));
+                    if found_adapters.is_empty() {
+                        items.push(ListItem::new(Line::from(Span::styled(
+                            "  (No adapters or targets in models/adapters/ yet — press 's' in /soup to scan GGUF layers or 'v' to export .cvec.gguf)",
+                            t.dim_text(),
+                        ))));
+                    } else {
+                        for (idx, (name, size_mb)) in found_adapters.iter().skip(scroll_start).take(max_g_vis).enumerate() {
+                            let abs_idx = scroll_start + idx;
+                            let is_sel = abs_idx == self.soup_gallery_idx;
+                            let cursor = if is_sel { "> " } else { "  " };
+                            let kind_tag = if name.ends_with("-targets.json") {
+                                "[AUTO-COLLECTED TARGET MAP]"
+                            } else if name.ends_with(".cvec.gguf") {
+                                "[NEURON SURGERY CVEC]"
+                            } else {
+                                "[✓ READY FOR INFERENCE]"
+                            };
+                            let line = Line::from(vec![
+                                Span::styled(cursor, if is_sel { t.highlight_item() } else { Style::default().fg(Color::White) }),
+                                Span::styled(format!("{:<44} ", name), if is_sel { t.highlight_item() } else { Style::default().fg(Color::White) }),
+                                Span::styled(format!("{:>6.2} MB  ", size_mb), Style::default().fg(Color::LightCyan)),
+                                Span::styled(kind_tag, Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+                            ]);
+                            items.push(ListItem::new(line));
+                        }
                     }
 
                     let gal_block = Block::default()

@@ -29,13 +29,13 @@
 
 | Area | Verified Achievement |
 | :--- | :--- |
-| **Pure-Rust SBC Model Training** | Trained **`Ecliptic-2B-F16`** & **`MiniCPM5-2B-F16`** directly on an SBC (Orange Pi 6 Plus) in **< 250 MB RAM** via pure-Rust Soup F16 trainer (`cynapse soup train`) + Q4_K_M quantization — zero Python, zero PyTorch, zero cloud GPUs |
-| **4-Tier Adaptive Engine ([`LeafcutterLLM`](https://github.com/Alartist40/LeafcutterLLM))** | `T1 Fast` (sovereign `llama-server` on `:38265`, `q8_0` KV cache, `--cpu-moe`, `ngram-simple` speculative drafting), `T2 Stream` (`O_DIRECT` + 128 KiB range coalescing + LRU pinning), `T3 Stream` (Safetensors), `T4 GPU` (Vulkan/CUDA/Metal) |
-| **Huge Models on Tight RAM** | Verified **Ornith 1.0 35B MoE** (`3,963 MB` peak RAM) and **Meta-Llama-3.1-70B** (`1,145 MB` peak RAM on 4 GB hardware) via Leafcutter layer streaming |
+| **Pure-Rust SBC Model Training** | Trained **`Ecliptic-1B-v2-F16`** (`34/34` Mazzaroth RAG + CAD benchmark), **`Ecliptic-2B-F16`** & **`MiniCPM5-2B-F16`** directly in **< 250 MB RAM** via pure-Rust Soup F16 trainer (`cynapse soup train`) + automatic weak-layer GGUF scanner (`cynapse soup scan`) + Q4_K_M quantization — zero Python, zero PyTorch, zero cloud GPUs |
+| **4-Tier Adaptive Engine ([`LeafcutterLLM`](https://github.com/Alartist40/LeafcutterLLM))** | `T1 Fast` (`592 MB` RSS, `q8_0` KV, speculative drafting), `T2 Stream` (`793–1,279 MB` RSS across GGUF text + `Qwen-Image`/`Ideogram` Flow-DiT PNG), `T3 Stream` (`1,279 MB` RSS across 3-stage `TRELLIS.2-4B` SafeTensors -> `.glb`), `T4 GPU` (Vulkan/CUDA/Metal with Magnitude 50% UMA heap guard) |
+| **Huge Models on Tight RAM** | Verified **Ornith 1.0 35B MoE** (`3,963 MB` peak RAM), **Meta-Llama-3.1-70B** (`1,145 MB` peak RAM on 4 GB hardware), and **15.1 GiB TRELLIS.2-4B** (`1,279 MB` peak RSS) via Leafcutter streaming |
 | **Dendrite Memory & 3D Atlas** | SQLite + FTS5/BM25 graph memory, hindsight correction extractor (`#hindsight` with secret redaction), `cynapse dream` (`Quick Dream` + gated `Deep Dream` + `--undo`), and live orbital 3D Braille Neural Atlas |
 | **Zero-Breach Sovereign Forensics** | Embedded **405 threat IOCs** scanned 100% air-gapped with zero network sockets (`/security`) + `[a]` CyberRescue AI triage |
 | **Dual-Repo `opencode`-Style `/update`** | Non-blocking startup banner checks both `cynapse-harness` and `LeafcutterLLM`; `/update` pulls both, auto-debloats legacy dirs, rebuilds, replaces `~/.local/bin/cynapse` cleanly, and runs `doctor --fix` |
-| **Engineering & Quality Gates** | **100% Pure Rust + Leafcutter C** (zero Python/Node/TS), **386 passing unit tests** (`0` failed), **96% Doctor score** (`24 Pass | 0 Failed`), modular split (`app.rs`, `commands.rs`, `modals.rs`) |
+| **Engineering & Quality Gates** | **100% Pure Rust + Leafcutter C** (zero Python/Node/TS), **383+ passing workspace unit tests** (`0` failed), **100% Doctor score** (`25 Pass | 0 Failed`), modular split (`app.rs`, `commands.rs`, `modals.rs`) |
 
 ---
 
